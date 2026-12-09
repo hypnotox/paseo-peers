@@ -1,0 +1,52 @@
+---
+type: Project Topic
+title: Peer model and registry
+description: How signals, the Paseo snapshot, overrides and announcements live in the file registry, and how the shared model decides which agents are peers and when a note is due; read before changing shared/, server/ registry code, or harness/core.ts.
+paths:
+  - "shared/**"
+  - "server/checkout.ts"
+  - "server/proc.ts"
+  - "server/registry.ts"
+  - "server/world.ts"
+  - "harness/core.ts"
+  - "harness/command.ts"
+  - "harness/stdin.ts"
+---
+
+# Peer model and registry
+
+The architecture is in [the plugin/hooks decision](../decisions/plugin-snapshot-harness-hooks.md).
+
+## Registry
+
+`~/.local/state/paseo-peers/` (a fixed path so the daemon and harness processes agree whatever their environment; `PASEO_PEERS_STATE_DIR` moves it for tests). Every write goes through a temporary file and a rename.
+
+| File | Writer | Content |
+|---|---|---|
+| `signals/<agent>/<instance>/<hash>.json` | hooks | One instance (`main` or a subagent id) seen in one checkout: `kind` (`cwd` or `target`), `at`, harness, harness process `{ pid, start }`, session id. One file per agent, instance, kind and checkout, so parallel hooks never lose each other's writes. Rewrites within 10 s are skipped. |
+| `agents.json` | plugin | Open agents (title, provider, status, background count, parent, cwd, harness session id, handoff predecessor) and the plugin process `{ pid, start }`. |
+| `overrides/<agent>.json` | `set_checkout` | `{ checkout, setAt }`. |
+| `notified/<agent>.json` | hooks | `{ session, epoch, key }`: what the agent was last told. |
+
+The plugin deletes an agent's files when Paseo archives or removes it (never on close: Paseo closes idle runtimes after 60 minutes and the agent stays resumable), and prunes signals older than a day.
+
+## Signals
+
+- `harness/core.ts` `recordToolCall` turns one tool call into signals: the checkout of the call's cwd (`cwd`) and of every path the call wrote or explicitly worked in (`target`). When any target lies in another checkout than the cwd, the call records no `cwd` signal: `cd ../wt && make` did not work where it started.
+- `harness/command.ts` `shellTargets` finds explicit directories in shell commands: a `cd`/`pushd` starting a command segment and `git -C`. Claude Code resets the shell directory outside the project between calls, so this is the only trace of such work there (verified with Claude Code 2.1.340).
+- A checkout is the real path of the nearest directory holding `.git` (directory or file), found without running `git`.
+- Prompt and turn-end hooks record nothing, so a parent waiting on a subagent in a worktree is not marked active in its root.
+
+## Model (`shared/model.ts`)
+
+- **Liveness:** with a snapshot whose plugin process still runs, Paseo decides which agents are open (closed agents and their signals are dropped). Without one, a signal counts only while its harness process runs (`/proc/<pid>/stat` start time guards against PID reuse).
+- **Active checkouts:** checkouts with a signal in the last 5 minutes; if the agent is running or has background work, also the checkout of its newest signal; if it has none yet, its home (checkout of Paseo's cwd).
+- **Override:** while set, `cwd` signals elsewhere are ignored, `target` signals elsewhere count only after `setAt`, and the declared checkout counts as signalled at `setAt` or the newest later signal. An override whose checkout no longer exists is ignored (`server/world.ts`).
+- **Peers of A:** active agents in A's checkouts (plus its current one) except A, its Paseo descendants, and the agent it replaced through a paseo-continuity handoff. Parents and siblings are peers; a child of another agent shows its parent; harness subagents roll up into a count, or "via N subagents" when only they put the agent there.
+- **Harness process of a command hook:** the topmost ancestor whose environment holds `PASEO_AGENT_ID=<id>`, because the hook's parent may be a shell that did not exec (fish under Codex's `$SHELL -lc`).
+
+## Announcements (`shared/note.ts`)
+
+- The compared key is the sorted peer ids per checkout with peers. A first prompt of a session (new session id or new compaction epoch) gets a note only if the key is non-empty; later prompts get one whenever the key changed, including the all-clear.
+- Notes are wrapped in `<inserted-context source="paseo-peers">`.
+- Only user prompts to a main session carry notes: `isUserText` rejects slash commands (so paseo-continuity's `/compact` never carries one) and `<task-notification>` texts.
