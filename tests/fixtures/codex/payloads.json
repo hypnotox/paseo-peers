@@ -1,0 +1,69 @@
+{
+  "UserPromptSubmit": {
+    "session_id": "01a25ce5-1e84-74c0-a598-c0e8f5b657aa",
+    "turn_id": "01a25ce5-2148-70c1-877a-0c0146927335",
+    "transcript_path": "{rollout}",
+    "cwd": "{repo}",
+    "hook_event_name": "UserPromptSubmit",
+    "model": "gpt-6.1-sol",
+    "permission_mode": "bypassPermissions",
+    "prompt": "Reply with just: one"
+  },
+  "Bash": {
+    "session_id": "01a25ce5-1e84-74c0-a598-c0e8f5b657aa",
+    "turn_id": "01a25ce5-2148-70c1-877a-0c0146927335",
+    "transcript_path": "{rollout}",
+    "cwd": "{repo}",
+    "hook_event_name": "PostToolUse",
+    "model": "gpt-6.1-sol",
+    "permission_mode": "bypassPermissions",
+    "tool_name": "Bash",
+    "tool_input": { "command": "pwd" },
+    "tool_response": "{repo}\n",
+    "tool_use_id": "exec-d6ba748a-982a-42c5-b5ca-91647932e7a5"
+  },
+  "BashWorkdir": {
+    "session_id": "01a25ce5-1e84-74c0-a598-c0e8f5b657aa",
+    "turn_id": "01a25ce5-2148-70c1-877a-0c0146927335",
+    "transcript_path": "{rollout}",
+    "cwd": "{other}",
+    "hook_event_name": "PostToolUse",
+    "model": "gpt-6.1-sol",
+    "permission_mode": "bypassPermissions",
+    "tool_name": "Bash",
+    "tool_input": { "command": "ls" },
+    "tool_response": "b.txt\n",
+    "tool_use_id": "exec-a481b89e-cd25-41f3-820a-3b080e44285d"
+  },
+  "apply_patch": {
+    "session_id": "01a25ce5-1e84-74c0-a598-c0e8f5b657aa",
+    "turn_id": "01a25ce5-2148-70c1-877a-0c0146927335",
+    "transcript_path": "{rollout}",
+    "cwd": "{repo}",
+    "hook_event_name": "PostToolUse",
+    "model": "gpt-6.1-sol",
+    "permission_mode": "bypassPermissions",
+    "tool_name": "apply_patch",
+    "tool_input": {
+      "command": "*** Begin Patch\n*** Update File: {repo}/sub/new.txt\n*** Move to: {other}/moved.txt\n@@\n x\n*** End Patch"
+    },
+    "tool_response": "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\n",
+    "tool_use_id": "exec-3880273f-0ffe-438f-bd41-b699cbe5e36f",
+    "tool_target_is_remote": false
+  },
+  "subagentBash": {
+    "session_id": "01a25ce5-b45c-7120-981f-c3ccc2831b6e",
+    "turn_id": "01a25ce5-c5af-71c1-840e-3f35d7c1ee8d",
+    "agent_id": "01a25ce5-c5a4-7eb2-a42a-918b1f84e0d6",
+    "agent_type": "default",
+    "transcript_path": "{rollout}",
+    "cwd": "{repo}",
+    "hook_event_name": "PostToolUse",
+    "model": "gpt-6.1-sol",
+    "permission_mode": "bypassPermissions",
+    "tool_name": "Bash",
+    "tool_input": { "command": "pwd" },
+    "tool_response": "{repo}\n",
+    "tool_use_id": "exec-1729c847-1923-4b60-816f-a079591d78b5"
+  }
+}

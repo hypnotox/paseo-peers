@@ -1,0 +1,7 @@
+{"timestamp":"2026-12-09T22:22:23.100Z","ordinal":0,"type":"session_meta","payload":{"id":"01a25ce6-8fa2-7fd3-b908-19cb037e3e48"}}
+{"timestamp":"2026-12-09T22:22:24.000Z","ordinal":1,"type":"event_msg","payload":{"type":"task_started","turn_id":"01a25ce6-8fb0-7000-8000-000000000001"}}
+{"timestamp":"2026-12-09T22:22:24.100Z","ordinal":2,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"why is \"compacted\" in this text"}]}}
+{"timestamp":"2026-12-09T22:22:25.000Z","ordinal":3,"type":"event_msg","payload":{"type":"task_complete","turn_id":"01a25ce6-8fb0-7000-8000-000000000001"}}
+{"timestamp":"2026-12-09T22:22:29.805Z","ordinal":20,"type":"compacted","payload":{"message":"","replacement_history":[{"type":"message","role":"user","content":[{"type":"input_text","text":"(scrubbed)"}]}]}}
+{"timestamp":"2026-12-09T22:22:29.808Z","ordinal":25,"type":"event_msg","payload":{"type":"item_completed","thread_id":"01a25ce6-8fa2-7fd3-b908-19cb037e3e48","turn_id":"01a25ce6-9945-7512-b422-6d9e37a76a19","item":{"type":"ContextCompaction","id":"01a25ce6-9955-77a2-89b8-1f168b881078"},"started_at_ms":1796854946133,"completed_at_ms":1796854949807}}
+{"timestamp":"2026-12-09T22:22:31.000Z","ordinal":26,"type":"event_msg","payload":{"type":"task_started","turn_id":"01a25ce6-a000-7000-8000-000000000002"}}

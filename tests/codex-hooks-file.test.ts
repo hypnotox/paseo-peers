@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import {
+  findPeersHooks,
+  hookCommand,
+  withoutPeersHooks,
+  withPeersHooks,
+} from "../harness/codex/hooks-file.ts";
+
+const SCRIPT = "/home/u/.codex/hooks/paseo-peers.mjs";
+const COMMAND = hookCommand(SCRIPT);
+const OURS = { type: "command", command: COMMAND, timeout: 10 };
+const CONTINUITY = {
+  type: "command",
+  command: "node '/home/u/.codex/hooks/paseo-continuity.mjs'",
+  timeout: 10,
+};
+const WALLCLOCK = { type: "command", command: "python3 wallclock.py", timeout: 10 };
+
+/** A hooks.json as other tools leave it: paseo-continuity's tool hook and a prompt hook. */
+const EXISTING = {
+  hooks: {
+    PostToolUse: [{ hooks: [CONTINUITY] }],
+    UserPromptSubmit: [{ hooks: [WALLCLOCK] }],
+  },
+};
+
+describe("hookCommand", () => {
+  it("quotes the path for POSIX shells and fish", () => {
+    expect(hookCommand("/a b/it's.mjs")).toBe("node '/a b/it'\\''s.mjs'");
+  });
+});
+
+describe("withPeersHooks", () => {
+  it("adds one matcher-less group per event after existing groups", () => {
+    const { document, changed } = withPeersHooks(EXISTING, SCRIPT, COMMAND);
+    expect(changed).toEqual(["PostToolUse", "UserPromptSubmit"]);
+    expect(document).toEqual({
+      hooks: {
+        PostToolUse: [{ hooks: [CONTINUITY] }, { hooks: [OURS] }],
+        UserPromptSubmit: [{ hooks: [WALLCLOCK] }, { hooks: [OURS] }],
+      },
+    });
+    expect(findPeersHooks(document, SCRIPT)).toEqual([
+      { event: "PostToolUse", group: 1, handler: 0 },
+      { event: "UserPromptSubmit", group: 1, handler: 0 },
+    ]);
+  });
+
+  it("creates the file's structure when there is none", () => {
+    const { document } = withPeersHooks({}, SCRIPT, COMMAND);
+    expect(document).toEqual({
+      hooks: { PostToolUse: [{ hooks: [OURS] }], UserPromptSubmit: [{ hooks: [OURS] }] },
+    });
+  });
+
+  it("keeps an installed handler in place, updating an outdated definition", () => {
+    const installed = withPeersHooks(EXISTING, SCRIPT, COMMAND).document;
+    expect(withPeersHooks(installed, SCRIPT, COMMAND)).toEqual({
+      document: installed,
+      changed: [],
+    });
+
+    const outdated = {
+      hooks: {
+        PostToolUse: [
+          { hooks: [{ type: "command", command: `node ${SCRIPT}` }] },
+          { hooks: [CONTINUITY] },
+        ],
+        UserPromptSubmit: [{ hooks: [OURS] }],
+      },
+    };
+    const { document, changed } = withPeersHooks(outdated, SCRIPT, COMMAND);
+    expect(changed).toEqual(["PostToolUse"]);
+    expect(findPeersHooks(document, SCRIPT)).toEqual([
+      { event: "PostToolUse", group: 0, handler: 0 },
+      { event: "UserPromptSubmit", group: 0, handler: 0 },
+    ]);
+  });
+
+  it("keeps unrelated top-level keys", () => {
+    const { document } = withPeersHooks({ version: 1, ...EXISTING }, SCRIPT, COMMAND);
+    expect(document.version).toBe(1);
+  });
+});
+
+describe("withoutPeersHooks", () => {
+  it("restores the file as it was before installing", () => {
+    const installed = withPeersHooks(EXISTING, SCRIPT, COMMAND).document;
+    expect(withoutPeersHooks(installed, SCRIPT)).toEqual(EXISTING);
+  });
+
+  it("keeps other handlers of a shared group and drops events left empty", () => {
+    const shared = {
+      hooks: {
+        PostToolUse: [{ matcher: "*", hooks: [CONTINUITY, OURS] }],
+        UserPromptSubmit: [{ hooks: [OURS] }],
+      },
+    };
+    expect(withoutPeersHooks(shared, SCRIPT)).toEqual({
+      hooks: { PostToolUse: [{ matcher: "*", hooks: [CONTINUITY] }] },
+    });
+  });
+});
