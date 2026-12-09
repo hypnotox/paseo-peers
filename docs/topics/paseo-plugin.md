@@ -24,7 +24,7 @@ Paseo accepts only `index.server.ts` and modules under `server/`, `client/` and 
 - Only hooks receive the Paseo API, so `agent.open.before` and `agent.turn.before` start the publisher; until a hook fires after a plugin start, harness hooks fall back to process liveness. A failed start is retried by the next hook call.
 - Subscribes with `paseo.agents.list({ subscribe: {}, includeBackground: true })` (background agents are hidden otherwise) and writes `agents.json` 100 ms after a change, or at once when an agent's harness session id changes, so an OpenCode agent's first prompt finds its mapping.
 - Parent: label `paseo.parent-agent-id` (set by `create_agent`; detached handoff agents lack it). Predecessor: metadata `paseo-continuity.predecessor`. Session id: `persistence.sessionId`.
-- A `remove` update or an archived snapshot drops the agent from `agents.json`; its registry files are deleted only on `agent.archive.after`, because Paseo sends `remove` also for agents that stop matching the subscription. Closed agents stay listed as `closed`. At start, signals older than a day are pruned. On stop, `agents.json` is removed.
+- A `remove` update or an archived snapshot drops the agent from `agents.json`; its registry files are deleted only on archive (an archived snapshot or `agent.archive.after`), because Paseo sends `remove` also for agents that stop matching the subscription. Closed agents stay listed as `closed`. At start, signals older than a day are pruned. On stop, `agents.json` is removed.
 
 ## Tools (`server/tools.ts`)
 
