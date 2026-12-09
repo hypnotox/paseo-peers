@@ -2,8 +2,8 @@
 type: Architecture Decision
 title: A Paseo plugin publishes agent state; per-harness hooks record work and add the note
 description: Why paseo-peers splits into a Paseo plugin that publishes a snapshot and owns the agent tools, and small hooks in each harness that write signal files and inject the peer note, sharing one file registry instead of a server.
-decision_status: accepted
-status: draft
+decision_status: active
+status: stable
 ---
 
 # Decision: a Paseo plugin publishes agent state; per-harness hooks record work and add the note
