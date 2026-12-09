@@ -3,7 +3,7 @@
 // A user-level hook rather than a plugin hook: Codex ties a plugin hook's trust
 // to a hash of the whole plugin directory, so every update would need review again.
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -44,8 +44,12 @@ async function readHooksFile(file: string): Promise<Record<string, unknown>> {
   return document;
 }
 
-/** Writes through a temporary file, so Codex never reads a half-written file. */
-async function writeAtomically(file: string, content: string): Promise<void> {
+/**
+ * Writes through a temporary file, so Codex never reads a half-written file.
+ * A symlinked file (dotfile managers) is written at its target, keeping the link.
+ */
+async function writeAtomically(link: string, content: string): Promise<void> {
+  const file = await realpath(link).catch(() => link);
   await mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   await writeFile(temporary, content);

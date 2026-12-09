@@ -46,6 +46,6 @@ Unit tests (`tests/opencode.test.ts`) run the same scenarios against the source 
 ## Gaps
 
 - Custom commands (`session.command`) cannot be told from typed prompts and get a due note. `/compact` and `/summarize` never do.
-- Prompts Paseo or other plugins send without `metadata.automation`, such as paseo-continuity's continue message after compaction, count as user prompts; that message is the first after the epoch change, so it carries the note into its own turn.
+- Prompts Paseo or other plugins send without `metadata.automation` count as user prompts, unless they consist only of `<inserted-context>` blocks (paseo-continuity's continue message after compaction), which `isUserText` treats as automatic.
 - Queued prompts (`delivery: "queue"`) get no note, because a steered note stored before them would be delivered alone; the next idle prompt carries it.
 - Not run: paseo-continuity's compaction and handoff with both plugins under a live Paseo daemon, the freeform `patch` input (OpenAI custom tools), a `patch` call, a session moved to another directory, a prompt OpenCode rejects after the hook (its note would carry over, per agent-wallclock's reading of the source), and the hook overhead per tool call (one `session.get`, plus one per uncached ancestor, and an `agents.json` read).

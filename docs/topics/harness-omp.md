@@ -15,7 +15,7 @@ omp imports the module once and rebinds it to every subagent session. The extens
 | Event | Effect |
 |---|---|
 | `tool_result` | Signal for instance `main` when `ctx.agent.kind` is `main`, else the subagent's `ctx.agent.id`; cwd = `ctx.cwd`; session = `ctx.sessionManager.getSessionId()`; process = omp's own (`process.pid`). Nested calls (`parentToolCallId`) are recorded too, because their paths are not in the outer call's arguments. |
-| `before_agent_start` | For `reason: "prompt"` in the main session, unless the text starts with `/`: the note as `{ message: { customType: "paseo-peers", content, display: false } }`. Epoch = id of the newest `compaction` or `reset_boundary` entry on `getBranch()`, else `"0"`. |
+| `before_agent_start` | For `reason: "prompt"` in the main session, unless `isUserText` rejects the text: the note as `{ message: { customType: "paseo-peers", content, display: false } }`. Epoch = id of the newest `compaction` or `reset_boundary` entry on `getBranch()`, else `"0"`. |
 
 Targets:
 

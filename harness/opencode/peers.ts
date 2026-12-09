@@ -6,26 +6,15 @@ import path from "node:path";
 import { isAlive, type ProcessRef } from "../../server/proc.ts";
 import { readSnapshot } from "../../server/registry.ts";
 import { MAIN_INSTANCE } from "../../shared/model.ts";
-import { shellTargets } from "../command.ts";
-import { isUserText, noteForPrompt, recordToolCall } from "../core.ts";
+import { patchTargets, shellTargets } from "../command.ts";
+import { isUserText, noteForPrompt, pathArgs, recordToolCall } from "../core.ts";
 import { isRecord, str } from "../stdin.ts";
 import type { ExecuteAfter, PluginContext, SessionInfo, SessionPrompt } from "./opencode.ts";
 
 /** Tools whose `path` (`filePath` in OpenCode 1.x) names the file they write. */
 const FILE_TOOLS = new Set(["edit", "write"]);
-/** The `patch` tool's file headers, as in Codex's `apply_patch`. */
-const PATCH_HEADER = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/;
 /** Subagents nest; a deeper chain is malformed. */
 const MAX_DEPTH = 16;
-
-function patchPaths(patch: string): string[] {
-  const paths: string[] = [];
-  for (const line of patch.split(/\r?\n/)) {
-    const file = PATCH_HEADER.exec(line.trim())?.[1]?.trim();
-    if (file) paths.push(file);
-  }
-  return paths;
-}
 
 /** Paths a tool call wrote, or directories a shell command explicitly ran in; relative ones are relative to the session's directory. */
 export function targetsOf(tool: string, input: unknown): string[] {
@@ -33,7 +22,7 @@ export function targetsOf(tool: string, input: unknown): string[] {
     // Freeform tool calls (custom tools of OpenAI models) carry the patch as the whole input.
     const patch =
       typeof input === "string" ? input : isRecord(input) ? str(input.patchText) : undefined;
-    return patch ? patchPaths(patch) : [];
+    return patch ? patchTargets(patch) : [];
   }
   if (!isRecord(input)) return [];
   if (FILE_TOOLS.has(tool)) {
@@ -98,6 +87,7 @@ export class OpenCodePeers {
       harness: "opencode",
       cwd: session.location.directory,
       targets: targetsOf(event.tool, event.input),
+      reads: pathArgs(event.input),
       sessionId: root,
       process: this.#process,
       now: Date.now(),

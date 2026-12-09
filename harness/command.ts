@@ -8,7 +8,11 @@
  */
 export function shellTargets(command: string, home = process.env.HOME): string[] {
   const targets: string[] = [];
-  for (const segment of command.split(/&&|\|\||;|\||\n/)) {
+  // A heredoc's body is data, not commands: read only up to the line that opens it.
+  const heredoc = command.indexOf("<<");
+  const bodyStart = heredoc < 0 ? -1 : command.indexOf("\n", heredoc);
+  const commands = bodyStart < 0 ? command : command.slice(0, bodyStart);
+  for (const segment of commands.split(/&&|\|\||;|\||\n/)) {
     const words = splitWords(segment.trim());
     if (words === undefined) continue;
     const [first, second] = words;
@@ -56,4 +60,14 @@ function splitWords(text: string): string[] | undefined {
   if (quote) return undefined;
   if (started) words.push(current);
   return words;
+}
+
+/** Files an `apply_patch`-style patch adds, updates, deletes or moves to. */
+export function patchTargets(patch: string): string[] {
+  const targets: string[] = [];
+  for (const line of patch.split(/\r?\n/)) {
+    const match = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/.exec(line.trim());
+    if (match?.[1]) targets.push(match[1].trim());
+  }
+  return targets;
 }

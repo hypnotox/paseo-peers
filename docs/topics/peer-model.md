@@ -26,14 +26,14 @@ The architecture is in [the plugin/hooks decision](../decisions/plugin-snapshot-
 | `signals/<agent>/<instance>/<hash>.json` | hooks | One instance (`main` or a subagent id) seen in one checkout: `kind` (`cwd` or `target`), `at`, harness, harness process `{ pid, start }`, session id. One file per agent, instance, kind and checkout, so parallel hooks never lose each other's writes. Rewrites within 10 s are skipped. |
 | `agents.json` | plugin | Open agents (title, provider, status, background count, parent, cwd, harness session id, handoff predecessor) and the plugin process `{ pid, start }`. |
 | `overrides/<agent>.json` | `set_checkout` | `{ checkout, setAt }`. |
-| `notified/<agent>.json` | hooks | `{ session, epoch, key }`: what the agent was last told. |
+| `notified/<agent>/<hash>.json` | hooks | `{ session, epoch, key }`: what the agent was last told, one file per harness session, so a nested session that inherits `PASEO_AGENT_ID` (a `claude -p` run from the agent's shell) keeps its own. |
 
-The plugin deletes an agent's files when Paseo archives or removes it (never on close: Paseo closes idle runtimes after 60 minutes and the agent stays resumable), and prunes signals older than a day.
+The plugin deletes an agent's files on Paseo's `agent.archive.after` (never on close: Paseo closes idle runtimes after 60 minutes and the agent stays resumable; and not on a `remove` update, which Paseo also sends for agents that only stopped matching the subscription), and prunes signals older than a day. A declaration whose checkout no longer exists is deleted by the next reader, so a recreated path does not revive it. Files of agents archived while the plugin was not running stay behind (a few small files each).
 
 ## Signals
 
-- `harness/core.ts` `recordToolCall` turns one tool call into signals: the checkout of the call's cwd (`cwd`) and of every path the call wrote or explicitly worked in (`target`). When any target lies in another checkout than the cwd, the call records no `cwd` signal: `cd ../wt && make` did not work where it started.
-- `harness/command.ts` `shellTargets` finds explicit directories in shell commands: a `cd`/`pushd` starting a command segment and `git -C`. Claude Code resets the shell directory outside the project between calls, so this is the only trace of such work there (verified with Claude Code 2.1.340).
+- `harness/core.ts` `recordToolCall` turns one tool call into signals: the checkout of the call's cwd (`cwd`) and of every path the call wrote or explicitly worked in (`target`). Other path-like arguments (`pathArgs`: a file read, a search directory) are `reads`: they put the instance nowhere. When any target or read lies in another checkout than the cwd, the call records no `cwd` signal: `cd ../wt && make`, or a subagent reading a worktree by absolute path, did not work where it started.
+- `harness/command.ts` `shellTargets` finds explicit directories in shell commands: a `cd`/`pushd` starting a command segment and `git -C`, ignoring heredoc bodies; `patchTargets` reads `apply_patch`-style file headers (Codex, OpenCode). Claude Code resets the shell directory outside the project between calls, so this is the only trace of such work there (verified with Claude Code 2.1.340).
 - A checkout is the real path of the nearest directory holding `.git` (directory or file), found without running `git`.
 - Prompt and turn-end hooks record nothing, so a parent waiting on a subagent in a worktree is not marked active in its root.
 
@@ -49,4 +49,4 @@ The plugin deletes an agent's files when Paseo archives or removes it (never on 
 
 - The compared key is the sorted peer ids per checkout with peers. A first prompt of a session (new session id or new compaction epoch) gets a note only if the key is non-empty; later prompts get one whenever the key changed, including the all-clear.
 - Notes are wrapped in `<inserted-context source="paseo-peers">`.
-- Only user prompts to a main session carry notes: `isUserText` rejects slash commands (so paseo-continuity's `/compact` never carries one) and `<task-notification>` texts.
+- Only user prompts to a main session carry notes: `isUserText` rejects slash commands (`/name …`, so paseo-continuity's `/compact` never carries one; a leading absolute path is a message), `<task-notification>` texts, and prompts made only of `<inserted-context>` blocks (paseo-continuity's continue message after compaction; a handoff kickoff with user text after the block still counts).

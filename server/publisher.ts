@@ -6,7 +6,6 @@ import {
   pruneSignals,
   removeSnapshot,
   type Snapshot,
-  signalAgents,
   writeSnapshot,
 } from "./registry.ts";
 
@@ -23,8 +22,6 @@ export interface SnapshotSink {
   write(snapshot: Snapshot): void;
   remove(): void;
   forget(agentId: string): void;
-  /** Agent ids that have registry records. */
-  known(): string[];
   prune(before: number): void;
 }
 
@@ -32,7 +29,6 @@ export const registrySink: SnapshotSink = {
   write: writeSnapshot,
   remove: removeSnapshot,
   forget: forgetAgent,
-  known: signalAgents,
   prune: pruneSignals,
 };
 
@@ -53,9 +49,11 @@ function infoOf(agent: PaseoAgent): AgentInfo {
 
 /**
  * Mirrors Paseo's open agents into `agents.json`, which every harness hook
- * reads, and forgets the registry records of archived or removed agents.
- * Closed agents stay listed as closed: Paseo closes idle runtimes, and their
- * declared checkouts must survive until they resume.
+ * reads. Closed agents stay listed as closed: Paseo closes idle runtimes, and
+ * their declared checkouts must survive until they resume. Registry records
+ * are forgotten through `forget` on archive (Paseo's `agent.archive.after`),
+ * not on a `remove` update, which Paseo also sends for agents that merely
+ * stopped matching the subscription.
  */
 export class Publisher {
   readonly #sink: SnapshotSink;
@@ -75,19 +73,29 @@ export class Publisher {
 
   /** Subscribes once; later calls do nothing. Only hooks and tools receive the Paseo API. */
   async start(paseo: PaseoApi): Promise<void> {
-    if (this.#started) return;
+    if (this.#started || this.#stopped) return;
     this.#started = true;
-    const { subscription, entries } = await paseo.agents.list({
-      subscribe: {},
-      includeBackground: true,
-    });
+    let listed: Awaited<ReturnType<typeof paseo.agents.list>> & {
+      subscription: { release(): Promise<void> };
+    };
+    try {
+      listed = await paseo.agents.list({ subscribe: {}, includeBackground: true });
+    } catch (error) {
+      // The next hook call tries again.
+      this.#started = false;
+      throw error;
+    }
     const unsubscribe = paseo.agents.subscribe((update) => this.apply(update));
     this.#release = () => {
       unsubscribe();
-      void subscription.release();
+      void listed.subscription.release();
     };
-    for (const { agent } of entries) this.apply({ kind: "upsert", agent });
-    this.#cleanUp();
+    if (this.#stopped) {
+      this.#release();
+      return;
+    }
+    for (const { agent } of listed.entries) this.apply({ kind: "upsert", agent });
+    this.#prune();
     this.#flush();
   }
 
@@ -111,6 +119,7 @@ export class Publisher {
     const agent = update.agent;
     if (agent.archivedAt) {
       this.#drop(agent.id);
+      this.forget(agent.id);
       return;
     }
     const info = infoOf(agent);
@@ -122,22 +131,22 @@ export class Publisher {
     else this.#schedule();
   }
 
-  #drop(agentId: string): void {
-    this.#agents.delete(agentId);
+  /** Forgets an archived agent's signals, declaration and announcements. */
+  forget(agentId: string): void {
     try {
       this.#sink.forget(agentId);
     } catch (error) {
       this.#report(error);
     }
-    this.#schedule();
   }
 
-  /** Forgets records of agents Paseo no longer lists, and old signals. */
-  #cleanUp(): void {
+  #drop(agentId: string): void {
+    if (this.#agents.delete(agentId)) this.#schedule();
+  }
+
+  /** Removes signals older than a day; they can no longer make anyone active. */
+  #prune(): void {
     try {
-      for (const agentId of this.#sink.known()) {
-        if (!this.#agents.has(agentId)) this.#sink.forget(agentId);
-      }
       this.#sink.prune(this.#now() - DAY_MS);
     } catch (error) {
       this.#report(error);

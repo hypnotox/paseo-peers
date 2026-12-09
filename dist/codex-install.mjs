@@ -2,7 +2,7 @@
 
 // harness/codex/install.ts
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface as createInterface2 } from "node:readline/promises";
@@ -214,7 +214,8 @@ async function readHooksFile(file) {
   if (!isRecord(document)) throw new Error(`${file} does not hold a JSON object`);
   return document;
 }
-async function writeAtomically(file, content) {
+async function writeAtomically(link, content) {
+  const file = await realpath(link).catch(() => link);
   await mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   await writeFile(temporary, content);

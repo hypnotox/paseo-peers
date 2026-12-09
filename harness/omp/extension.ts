@@ -4,7 +4,7 @@
 import { refOf } from "../../server/proc.ts";
 import { MAIN_INSTANCE } from "../../shared/model.ts";
 import { shellTargets } from "../command.ts";
-import { isUserText, noteForPrompt, recordToolCall } from "../core.ts";
+import { isUserText, noteForPrompt, pathArgs, recordToolCall } from "../core.ts";
 import { isRecord, str } from "../stdin.ts";
 import type { OmpContext, OmpExtensionAPI, SessionEntry, ToolResultEvent } from "./omp.ts";
 
@@ -65,6 +65,7 @@ export function register(pi: OmpExtensionAPI, agentId: string, now: () => number
       harness: "omp",
       cwd: ctx.cwd,
       targets: targetsOf(event),
+      reads: pathArgs(event.input),
       sessionId: sessionIdOf(ctx),
       process: ompProcess,
       now: now(),

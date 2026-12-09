@@ -27,6 +27,9 @@ export default function contribute(server: PluginServerContext) {
     publisher.start(paseo).catch(report);
   });
 
+  // Only archiving ends an agent for good; closed agents resume and keep their declarations.
+  server.addHook("agent.archive.after", async ({ agent }) => publisher.forget(agent.id));
+
   // Several harness modes ask before plugin tools; these two only read and declare.
   server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
     const response = ownToolApproval(request, toolNames);

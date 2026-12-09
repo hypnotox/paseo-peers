@@ -19,14 +19,13 @@ function agent(id: string, extra: Record<string, unknown> = {}): PaseoAgent {
   } as unknown as PaseoAgent;
 }
 
-function recorder(known: string[] = []) {
+function recorder() {
   const writes: Snapshot[] = [];
   const forgotten: string[] = [];
   const sink: SnapshotSink = {
     write: (snapshot) => writes.push(snapshot),
     remove: () => writes.push({ daemon: null, updatedAt: -1, agents: [] }),
     forget: (id) => forgotten.push(id),
-    known: () => known,
     prune: () => {},
   };
   return { sink, writes, forgotten };
@@ -51,9 +50,21 @@ function fakePaseo(initial: PaseoAgent[]) {
 
 afterEach(() => vi.useRealTimers());
 
+it("retries a start whose agent listing failed", async () => {
+  const { sink, writes } = recorder();
+  const { paseo } = fakePaseo([agent("a")]);
+  const failing = {
+    agents: { ...paseo.agents, list: async () => Promise.reject(new Error("not yet")) },
+  } as unknown as PaseoApi;
+  const publisher = new Publisher(sink, () => {});
+  await expect(publisher.start(failing)).rejects.toThrow("not yet");
+  await publisher.start(paseo);
+  expect(writes.at(-1)?.agents.map((a) => a.id)).toEqual(["a"]);
+});
+
 describe("Publisher", () => {
   it("publishes open agents with parents, predecessors and session ids", async () => {
-    const { sink, writes, forgotten } = recorder(["stale-agent", "a"]);
+    const { sink, writes, forgotten } = recorder();
     const { paseo } = fakePaseo([
       agent("a", { persistence: { provider: "opencode", sessionId: "ses_1" } }),
       agent("b", {
@@ -65,7 +76,7 @@ describe("Publisher", () => {
     await new Publisher(sink, (e) => {
       throw e;
     }).start(paseo);
-    expect(forgotten).toEqual(["stale-agent"]);
+    expect(forgotten).toEqual([]);
     const last = writes.at(-1);
     expect(last?.agents).toEqual([
       expect.objectContaining({ id: "a", sessionId: "ses_1", parentAgentId: null }),
@@ -79,7 +90,7 @@ describe("Publisher", () => {
     expect(last?.daemon?.pid).toBe(process.pid);
   });
 
-  it("forgets archived agents, keeps closed ones, and writes new session ids at once", async () => {
+  it("forgets archived agents only, keeps closed ones, and writes new session ids at once", async () => {
     vi.useFakeTimers();
     const { sink, writes, forgotten } = recorder();
     const { paseo, emit } = fakePaseo([agent("a"), agent("b")]);
@@ -94,10 +105,11 @@ describe("Publisher", () => {
 
     emit({ kind: "upsert", agent: agent("a", { status: "closed" }) });
     emit({ kind: "upsert", agent: agent("b", { archivedAt: "2026-12-09T00:00:00Z" }) });
+    emit({ kind: "remove", agentId: "c" });
     expect(forgotten).toEqual(["b"]);
     vi.advanceTimersByTime(150);
     const ids = writes.at(-1)?.agents.map((a) => `${a.id}:${a.status}`);
-    expect(ids).toEqual(["a:closed", "c:idle"]);
+    expect(ids).toEqual(["a:closed"]);
 
     publisher.stop();
     expect(writes.at(-1)?.updatedAt).toBe(-1);

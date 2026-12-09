@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -148,17 +149,19 @@ export function pruneSignals(before: number): void {
           // Already gone.
         }
       }
-      if (listDir(directory).length === 0) rmSync(directory, { recursive: true, force: true });
+      removeIfEmpty(directory);
     }
-    if (listDir(path.join(root, agent)).length === 0) {
-      rmSync(path.join(root, agent), { recursive: true, force: true });
-    }
+    removeIfEmpty(path.join(root, agent));
   }
 }
 
-/** The agent ids that have signals on record. */
-export function signalAgents(): string[] {
-  return listDir(path.join(stateDir(), "signals"));
+/** Removes a directory only while it is empty, so a hook writing into it meanwhile wins. */
+function removeIfEmpty(directory: string): void {
+  try {
+    rmdirSync(directory);
+  } catch {
+    // Not empty, or already gone.
+  }
 }
 
 // ---------------------------------------------------------------- agents snapshot
@@ -249,23 +252,32 @@ export function clearOverride(agentId: string): void {
 
 // ---------------------------------------------------------------- announcements
 
-function announcedFile(agentId: string): string {
-  return path.join(stateDir(), "notified", `${segment(agentId)}.json`);
+/**
+ * One record per agent and harness session: a nested session that inherits the
+ * agent's `PASEO_AGENT_ID` (a `claude -p` run from its shell) keeps its own.
+ */
+function announcedFile(agentId: string, session: string): string {
+  const digest = createHash("sha256").update(session).digest("hex").slice(0, 24);
+  return path.join(stateDir(), "notified", segment(agentId), `${digest}.json`);
 }
 
-export function readAnnounced(agentId: string): Announced | undefined {
-  const value = readJson(announcedFile(agentId));
+export function readAnnounced(agentId: string, session: string): Announced | undefined {
+  const value = readJson(announcedFile(agentId, session));
   if (!isRecord(value)) return undefined;
-  const session = str(value.session);
   const epoch = str(value.epoch);
   const key = str(value.key);
-  return session !== undefined && epoch !== undefined && key !== undefined
+  return value.session === session && epoch !== undefined && key !== undefined
     ? { session, epoch, key }
     : undefined;
 }
 
 export function writeAnnounced(agentId: string, announced: Announced): void {
-  writeJson(announcedFile(agentId), announced);
+  writeJson(announcedFile(agentId, announced.session), announced);
+}
+
+/** Makes the session's next user prompt count as its first, as after compaction. */
+export function forgetAnnounced(agentId: string, session: string): void {
+  rmSync(announcedFile(agentId, session), { force: true });
 }
 
 // ---------------------------------------------------------------- cleanup
@@ -275,10 +287,5 @@ export function forgetAgent(agentId: string): void {
   const id = segment(agentId);
   rmSync(path.join(stateDir(), "signals", id), { recursive: true, force: true });
   rmSync(overrideFile(agentId), { force: true });
-  rmSync(announcedFile(agentId), { force: true });
-}
-
-/** Makes the agent's next user prompt count as its first, as after compaction. */
-export function forgetAnnounced(agentId: string): void {
-  rmSync(announcedFile(agentId), { force: true });
+  rmSync(path.join(stateDir(), "notified", id), { recursive: true, force: true });
 }

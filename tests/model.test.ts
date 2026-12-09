@@ -169,6 +169,16 @@ describe("peers", () => {
     expect(peerIds(lapsed, "a")).toEqual({ [ROOT]: ["b"] });
   });
 
+  it("keeps a declared checkout fresh while the agent keeps working", () => {
+    const w = world(
+      [agent("a", { cwd: WT }), agent("b")],
+      [signal("a", WT, 0), signal("b", ROOT, 60_000)],
+      [["b", { checkout: WT, setAt: NOW - ACTIVE_WINDOW_MS * 2 }]],
+    );
+    expect(activeCheckouts(w, "b")).toEqual([WT]);
+    expect(peerIds(w, "a", WT)).toEqual({ [WT]: ["b"] });
+  });
+
   it("still counts edits an agent makes in the root after declaring a worktree", () => {
     const w = world(
       [agent("a"), agent("b")],

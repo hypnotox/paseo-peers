@@ -15,6 +15,12 @@ export interface ToolCall {
   readonly cwd: string | undefined;
   /** Paths the call wrote, or a directory a command explicitly ran in; relative ones resolve against `cwd`. */
   readonly targets: readonly string[];
+  /**
+   * Other paths the call named, such as a file it read. They do not put the
+   * instance anywhere, but one in another checkout means the call did not work
+   * where it started (a subagent reading a worktree by absolute path).
+   */
+  readonly reads?: readonly string[];
   readonly sessionId: string | null;
   readonly process: ProcessRef | null;
   readonly now: number;
@@ -34,15 +40,21 @@ export function recordToolCall(call: ToolCall): void {
       sessionId: call.sessionId,
     };
     const here = call.cwd ? checkoutOf(call.cwd, call.cache) : undefined;
-    const targets = new Set<string>();
-    for (const target of call.targets) {
-      if (!target) continue;
-      if (!call.cwd && !target.startsWith("/")) continue;
-      const checkout = checkoutOf(call.cwd ? resolveAgainst(call.cwd, target) : target, call.cache);
-      if (checkout) targets.add(checkout);
-    }
-    // A call aimed at another checkout (`cd ../wt && make`, an edit there) did not work where it started.
-    const elsewhere = [...targets].some((checkout) => checkout !== here);
+    const checkouts = (paths: readonly string[]) => {
+      const found = new Set<string>();
+      for (const target of paths) {
+        if (!target) continue;
+        if (!call.cwd && !target.startsWith("/")) continue;
+        const resolved = call.cwd ? resolveAgainst(call.cwd, target) : target;
+        const checkout = checkoutOf(resolved, call.cache);
+        if (checkout) found.add(checkout);
+      }
+      return found;
+    };
+    const targets = checkouts(call.targets);
+    // A call aimed at another checkout (`cd ../wt && make`, an edit or read there) did not
+    // work where it started.
+    const elsewhere = [...targets, ...checkouts(call.reads ?? [])].some((c) => c !== here);
     if (here && !elsewhere) writeSignal({ ...base, checkout: here, kind: "cwd" });
     for (const checkout of targets) writeSignal({ ...base, checkout, kind: "target" });
   } catch (error) {
@@ -70,7 +82,7 @@ export function noteForPrompt(prompt: Prompt): string | undefined {
     const view = peerView(world, prompt.agentId, current);
     const { note, next } = announce(
       view,
-      readAnnounced(prompt.agentId),
+      readAnnounced(prompt.agentId, prompt.session),
       prompt.session,
       prompt.epoch,
       prompt.now,
@@ -83,8 +95,34 @@ export function noteForPrompt(prompt: Prompt): string | undefined {
   }
 }
 
-/** Slash commands (such as paseo-continuity's `/compact`) and harness notifications are not user messages. */
+/**
+ * Whether a prompt is a person's message. Not: slash commands (paseo-continuity's
+ * `/compact`; a leading absolute path is still a message), harness task
+ * notifications, and prompts made only of inserted-context blocks, such as
+ * paseo-continuity's continue message after compaction.
+ */
 export function isUserText(text: string): boolean {
-  const trimmed = text.trimStart();
-  return !trimmed.startsWith("/") && !trimmed.startsWith("<task-notification>");
+  const trimmed = text.trim();
+  if (/^\/[^\s/]+(\s|$)/.test(trimmed)) return false;
+  if (trimmed.startsWith("<task-notification>")) return false;
+  const rest = trimmed.replace(/<inserted-context\b[^>]*>[\s\S]*?<\/inserted-context>/g, "").trim();
+  return rest !== "" || trimmed === "";
+}
+
+const PATH_KEY =
+  /^(file_?path|paths?|absolute_?path|search_?path|directory_?path|dir_?path|notebook_?path|target_?file|directory|dir|cwd|workdir)$/i;
+
+/** String values (and string arrays) of a tool input's path-like keys, for `ToolCall.reads`. */
+export function pathArgs(input: unknown): string[] {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return [];
+  const paths: string[] = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (!PATH_KEY.test(key)) continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (typeof item === "string" && item !== "" && !/^[a-z][a-z0-9+.-]*:\/\//i.test(item)) {
+        paths.push(item);
+      }
+    }
+  }
+  return paths;
 }

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import type { AgentInfo, Override, World } from "../shared/model.ts";
 import { checkoutOf } from "./checkout.ts";
 import { isAlive } from "./proc.ts";
-import { readOverrides, readSignals, readSnapshot } from "./registry.ts";
+import { clearOverride, readOverrides, readSignals, readSnapshot } from "./registry.ts";
 
 /**
  * Reads the registry into the facts the peer model needs. The Paseo snapshot
@@ -27,6 +27,8 @@ export function loadWorld(now: number): World {
   const overrides = new Map<string, Override>();
   for (const [agentId, override] of readOverrides()) {
     if (existsSync(override.checkout)) overrides.set(agentId, override);
+    // A removed checkout ends the declaration for good, even if the path is created again.
+    else clearOverride(agentId);
   }
 
   const homes = new Map<string, string>();

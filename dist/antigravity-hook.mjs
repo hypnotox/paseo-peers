@@ -84,7 +84,7 @@ function effectiveSignals(world, agentId, own) {
   const kept = own.filter(
     (signal) => signal.checkout === override.checkout || signal.kind === "target" && signal.at >= override.setAt
   );
-  const newest = Math.max(override.setAt, ...kept.map((signal) => signal.at));
+  const newest = Math.max(override.setAt, ...own.map((signal) => signal.at));
   return [
     ...kept,
     {
@@ -199,7 +199,10 @@ function peerView(world, self, current) {
 // harness/command.ts
 function shellTargets(command, home = process.env.HOME) {
   const targets = [];
-  for (const segment2 of command.split(/&&|\|\||;|\||\n/)) {
+  const heredoc = command.indexOf("<<");
+  const bodyStart = heredoc < 0 ? -1 : command.indexOf("\n", heredoc);
+  const commands = bodyStart < 0 ? command : command.slice(0, bodyStart);
+  for (const segment2 of commands.split(/&&|\|\||;|\||\n/)) {
     const words = splitWords(segment2.trim());
     if (words === void 0) continue;
     const [first, second] = words;
@@ -300,6 +303,7 @@ import {
   readdirSync,
   readFileSync as readFileSync2,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync as statSync2,
   writeFileSync
@@ -437,19 +441,22 @@ function readOverrides() {
   }
   return overrides;
 }
-function announcedFile(agentId) {
-  return path2.join(stateDir(), "notified", `${segment(agentId)}.json`);
+function clearOverride(agentId) {
+  rmSync(overrideFile(agentId), { force: true });
 }
-function readAnnounced(agentId) {
-  const value = readJson(announcedFile(agentId));
+function announcedFile(agentId, session) {
+  const digest = createHash("sha256").update(session).digest("hex").slice(0, 24);
+  return path2.join(stateDir(), "notified", segment(agentId), `${digest}.json`);
+}
+function readAnnounced(agentId, session) {
+  const value = readJson(announcedFile(agentId, session));
   if (!isRecord2(value)) return void 0;
-  const session = str2(value.session);
   const epoch = str2(value.epoch);
   const key = str2(value.key);
-  return session !== void 0 && epoch !== void 0 && key !== void 0 ? { session, epoch, key } : void 0;
+  return value.session === session && epoch !== void 0 && key !== void 0 ? { session, epoch, key } : void 0;
 }
 function writeAnnounced(agentId, announced) {
-  writeJson(announcedFile(agentId), announced);
+  writeJson(announcedFile(agentId, announced.session), announced);
 }
 
 // server/world.ts
@@ -466,6 +473,7 @@ function loadWorld(now) {
   const overrides = /* @__PURE__ */ new Map();
   for (const [agentId, override] of readOverrides()) {
     if (existsSync(override.checkout)) overrides.set(agentId, override);
+    else clearOverride(agentId);
   }
   const homes = /* @__PURE__ */ new Map();
   const cache = /* @__PURE__ */ new Map();
@@ -549,14 +557,19 @@ function recordToolCall(call) {
       sessionId: call.sessionId
     };
     const here = call.cwd ? checkoutOf(call.cwd, call.cache) : void 0;
-    const targets = /* @__PURE__ */ new Set();
-    for (const target of call.targets) {
-      if (!target) continue;
-      if (!call.cwd && !target.startsWith("/")) continue;
-      const checkout = checkoutOf(call.cwd ? resolveAgainst(call.cwd, target) : target, call.cache);
-      if (checkout) targets.add(checkout);
-    }
-    const elsewhere = [...targets].some((checkout) => checkout !== here);
+    const checkouts = (paths) => {
+      const found = /* @__PURE__ */ new Set();
+      for (const target of paths) {
+        if (!target) continue;
+        if (!call.cwd && !target.startsWith("/")) continue;
+        const resolved = call.cwd ? resolveAgainst(call.cwd, target) : target;
+        const checkout = checkoutOf(resolved, call.cache);
+        if (checkout) found.add(checkout);
+      }
+      return found;
+    };
+    const targets = checkouts(call.targets);
+    const elsewhere = [...targets, ...checkouts(call.reads ?? [])].some((c) => c !== here);
     if (here && !elsewhere) writeSignal({ ...base, checkout: here, kind: "cwd" });
     for (const checkout of targets) writeSignal({ ...base, checkout, kind: "target" });
   } catch (error) {
@@ -570,7 +583,7 @@ function noteForPrompt(prompt) {
     const view = peerView(world, prompt.agentId, current);
     const { note, next } = announce(
       view,
-      readAnnounced(prompt.agentId),
+      readAnnounced(prompt.agentId, prompt.session),
       prompt.session,
       prompt.epoch,
       prompt.now
@@ -583,8 +596,25 @@ function noteForPrompt(prompt) {
   }
 }
 function isUserText(text) {
-  const trimmed = text.trimStart();
-  return !trimmed.startsWith("/") && !trimmed.startsWith("<task-notification>");
+  const trimmed = text.trim();
+  if (/^\/[^\s/]+(\s|$)/.test(trimmed)) return false;
+  if (trimmed.startsWith("<task-notification>")) return false;
+  const rest = trimmed.replace(/<inserted-context\b[^>]*>[\s\S]*?<\/inserted-context>/g, "").trim();
+  return rest !== "" || trimmed === "";
+}
+var PATH_KEY = /^(file_?path|paths?|absolute_?path|search_?path|directory_?path|dir_?path|notebook_?path|target_?file|directory|dir|cwd|workdir)$/i;
+function pathArgs(input) {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return [];
+  const paths = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (!PATH_KEY.test(key)) continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (typeof item === "string" && item !== "" && !/^[a-z][a-z0-9+.-]*:\/\//i.test(item)) {
+        paths.push(item);
+      }
+    }
+  }
+  return paths;
 }
 
 // harness/antigravity/transcript.ts
@@ -707,6 +737,7 @@ function handle(input, agentId, now) {
       harness: "antigravity",
       cwd,
       targets: targetsOf(input.toolCall),
+      reads: isRecord(input.toolCall) ? pathArgs(input.toolCall.args) : [],
       sessionId: root ?? null,
       process: harnessProcess(agentId) ?? null,
       now

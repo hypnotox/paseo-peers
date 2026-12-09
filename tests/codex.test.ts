@@ -10,8 +10,9 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { handle, patchTargets } from "../harness/codex/codex.ts";
+import { handle } from "../harness/codex/codex.ts";
 import { compactionEpoch } from "../harness/codex/rollout.ts";
+import { patchTargets } from "../harness/command.ts";
 import { refOf } from "../server/proc.ts";
 import { readAnnounced, readSignals, writeSignal } from "../server/registry.ts";
 
@@ -202,7 +203,7 @@ describe("UserPromptSubmit", () => {
         additionalContext: expect.stringContaining('"Peer work"'),
       },
     });
-    expect(readAnnounced(ME)).toMatchObject({
+    expect(readAnnounced(ME, "01a25ce5-1e84-74c0-a598-c0e8f5b657aa")).toMatchObject({
       session: "01a25ce5-1e84-74c0-a598-c0e8f5b657aa",
       epoch: "0",
     });
@@ -214,14 +215,14 @@ describe("UserPromptSubmit", () => {
     expect(run(payload("UserPromptSubmit"))).toBeDefined();
     appendFileSync(rollout, `${JSON.stringify({ type: "compacted", payload: {} })}\n`);
     expect(run(payload("UserPromptSubmit"))).toBeDefined();
-    expect(readAnnounced(ME)?.epoch).toBe("1");
+    expect(readAnnounced(ME, "01a25ce5-1e84-74c0-a598-c0e8f5b657aa")?.epoch).toBe("1");
   });
 
   it("skips slash commands and subagent prompts", () => {
     paseoWithPeer();
     expect(run(payload("UserPromptSubmit", { prompt: "/compact" }))).toBeUndefined();
     expect(run(payload("UserPromptSubmit", { agent_id: "sub-1" }))).toBeUndefined();
-    expect(readAnnounced(ME)).toBeUndefined();
+    expect(readAnnounced(ME, "01a25ce5-1e84-74c0-a598-c0e8f5b657aa")).toBeUndefined();
   });
 
   it("records no signal", () => {

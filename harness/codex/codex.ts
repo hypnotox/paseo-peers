@@ -5,25 +5,14 @@
 import path from "node:path";
 import { harnessProcess } from "../../server/proc.ts";
 import { MAIN_INSTANCE } from "../../shared/model.ts";
-import { shellTargets } from "../command.ts";
-import { isUserText, noteForPrompt, recordToolCall } from "../core.ts";
+import { patchTargets, shellTargets } from "../command.ts";
+import { isUserText, noteForPrompt, pathArgs, recordToolCall } from "../core.ts";
 import { isRecord, str } from "../stdin.ts";
 import { compactionEpoch } from "./rollout.ts";
 
 /** Codex reports shell calls (`exec_command`, also from code-mode cells) under this name. */
 const SHELL_TOOL = "Bash";
 const PATCH_TOOL = "apply_patch";
-
-/** The `apply_patch` headers that name a file the patch writes. */
-const PATCH_HEADER = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/;
-
-/** The files an `apply_patch` patch adds, updates, deletes or moves to. */
-export function patchTargets(patch: string): string[] {
-  return patch.split(/\r?\n/).flatMap((line) => {
-    const file = PATCH_HEADER.exec(line)?.[1]?.trim();
-    return file ? [file] : [];
-  });
-}
 
 /** Paths a tool call wrote or ran a command in, relative ones still relative to `toolCwd`. */
 function toolTargets(toolName: string | undefined, toolInput: unknown): string[] {
@@ -64,6 +53,7 @@ export function handle(input: unknown, context: HookContext): Record<string, unk
       harness: "codex",
       cwd: sessionCwd,
       targets,
+      reads: pathArgs(input.tool_input),
       sessionId,
       process: harnessProcess(agentId) ?? null,
       now,

@@ -161,11 +161,15 @@ describe("PostToolUse", () => {
     ]);
   });
 
-  it("ignores tools that write nothing", () => {
-    handle(toolCall("read_file", { Path: path.join(worktree, "a.txt") }), ME, Date.now());
+  it("records no target for a read, and no cwd signal when the read is in another checkout", () => {
+    handle(toolCall("read_file", { Path: path.join(repo, "a.txt") }), ME, Date.now());
     expect(signalsOf(ME)).toEqual([expect.objectContaining({ kind: "cwd", checkout: repo })]);
+    handle(toolCall("read_file", { Path: path.join(worktree, "a.txt") }), OTHER_READER, Date.now());
+    expect(signalsOf(OTHER_READER)).toEqual([]);
   });
 });
+
+const OTHER_READER = "agent-reader";
 
 describe("PreInvocation", () => {
   const prompt = (file: string, extra: Record<string, unknown> = {}) =>
@@ -187,7 +191,7 @@ describe("PreInvocation", () => {
     expect(handle(prompt(transcript("user-prompt.jsonl")), ME, Date.now())).not.toEqual({});
     const compacted = handle(prompt(transcript("after-compaction.jsonl")), ME, Date.now());
     expect(compacted).not.toEqual({});
-    expect(readAnnounced(ME)).toMatchObject({ session: MAIN, epoch: "1" });
+    expect(readAnnounced(ME, MAIN)).toMatchObject({ session: MAIN, epoch: "1" });
   });
 
   it("injects after steps other hooks added to the same call", () => {
@@ -207,7 +211,7 @@ describe("PreInvocation", () => {
     ];
     for (const input of quiet) expect(handle(input, ME, Date.now())).toEqual({});
     // None of them counts as having told the agent.
-    expect(readAnnounced(ME)).toBeUndefined();
+    expect(readAnnounced(ME, MAIN)).toBeUndefined();
   });
 
   it("injects nothing without peers", () => {

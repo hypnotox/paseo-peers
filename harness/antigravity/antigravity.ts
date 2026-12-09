@@ -5,7 +5,7 @@
 import { harnessProcess } from "../../server/proc.ts";
 import { MAIN_INSTANCE } from "../../shared/model.ts";
 import { shellTargets } from "../command.ts";
-import { isUserText, noteForPrompt, recordToolCall } from "../core.ts";
+import { isUserText, noteForPrompt, pathArgs, recordToolCall } from "../core.ts";
 import { isRecord, str } from "../stdin.ts";
 import { checkpointCount, newestSteps, personPrompt, requestText } from "./transcript.ts";
 
@@ -73,6 +73,7 @@ export function handle(input: unknown, agentId: string, now: number): HookOutput
       harness: "antigravity",
       cwd,
       targets: targetsOf(input.toolCall),
+      reads: isRecord(input.toolCall) ? pathArgs(input.toolCall.args) : [],
       sessionId: root ?? null,
       process: harnessProcess(agentId) ?? null,
       now,

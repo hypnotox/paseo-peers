@@ -6,7 +6,7 @@ import { harnessProcess } from "../../server/proc.ts";
 import { forgetAnnounced } from "../../server/registry.ts";
 import { MAIN_INSTANCE } from "../../shared/model.ts";
 import { shellTargets } from "../command.ts";
-import { isUserText, noteForPrompt, recordToolCall } from "../core.ts";
+import { isUserText, noteForPrompt, pathArgs, recordToolCall } from "../core.ts";
 import { isRecord, str } from "../stdin.ts";
 
 /** Tool inputs that name a file the tool writes. */
@@ -38,6 +38,7 @@ export function handle(
       harness: "claude",
       cwd,
       targets: targetsOf(str(input.tool_name), input.tool_input),
+      reads: pathArgs(input.tool_input),
       sessionId,
       process: harnessProcess(agentId) ?? null,
       now,
@@ -49,7 +50,7 @@ export function handle(
     const source = str(input.source);
     // After compaction or /clear the agent no longer holds the earlier note.
     if (source === "compact" || source === "clear") {
-      forgetAnnounced(agentId);
+      if (sessionId) forgetAnnounced(agentId, sessionId);
     }
     return undefined;
   }

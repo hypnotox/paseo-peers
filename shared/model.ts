@@ -101,7 +101,9 @@ function effectiveSignals(world: World, agentId: string, own: readonly Signal[])
       signal.checkout === override.checkout ||
       (signal.kind === "target" && signal.at >= override.setAt),
   );
-  const newest = Math.max(override.setAt, ...kept.map((signal) => signal.at));
+  // Every later signal of the agent keeps the declared checkout fresh, above all the cwd
+  // signals it no longer counts elsewhere: those are what it declared because of.
+  const newest = Math.max(override.setAt, ...own.map((signal) => signal.at));
   return [
     ...kept,
     {
