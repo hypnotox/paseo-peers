@@ -1,0 +1,12 @@
+{
+  "$schema": "https://unpkg.com/knip@latest/schema.json",
+  "entry": [
+    "index.server.ts",
+    "harness/*/hook.ts",
+    "harness/opencode/plugin.ts",
+    "harness/codex/install.ts",
+    "harness/omp/extension.ts"
+  ],
+  "ignore": ["dist/**"],
+  "ignoreBinaries": ["agy", "codex"]
+}

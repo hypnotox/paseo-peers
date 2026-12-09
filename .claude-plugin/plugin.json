@@ -1,0 +1,12 @@
+{
+  "name": "paseo-peers",
+  "version": "0.1.0",
+  "description": "Tells each Paseo agent which other Paseo agents are active in its git checkout, so it avoids conflicting commits, merges, stashes or branch switches.",
+  "author": {
+    "name": "Josua Müller",
+    "email": "hypnotox@pm.me"
+  },
+  "homepage": "https://github.com/hypnotox/paseo-peers",
+  "repository": "https://github.com/hypnotox/paseo-peers",
+  "license": "AGPL-3.0-only"
+}

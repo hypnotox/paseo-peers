@@ -1,0 +1,284 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import type { AgentInfo, AgentStatus, Override, Signal, SignalKind } from "../shared/model.ts";
+import type { Announced } from "../shared/note.ts";
+import type { ProcessRef } from "./proc.ts";
+
+/**
+ * The registry directory. A fixed path rather than `$XDG_STATE_HOME`, because
+ * the Paseo daemon and the harness processes must agree on it whatever their
+ * environments; `PASEO_PEERS_STATE_DIR` moves it for tests.
+ */
+function stateDir(): string {
+  return (
+    process.env.PASEO_PEERS_STATE_DIR || path.join(homedir(), ".local", "state", "paseo-peers")
+  );
+}
+
+/** Agent ids, instance keys and hashes become path segments; keep them inside the directory. */
+function segment(value: string): string {
+  const safe = value.replace(/[^A-Za-z0-9_.-]/g, "_");
+  return safe === "" || safe === "." || safe === ".." ? "_" : safe.slice(0, 120);
+}
+
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Writes through a temporary file and a rename, so no reader sees a half-written file. */
+function writeJson(file: string, value: unknown): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, JSON.stringify(value));
+  renameSync(temporary, file);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+// ---------------------------------------------------------------- signals
+
+export interface SignalRecord extends Signal {
+  readonly process: ProcessRef | null;
+  readonly sessionId: string | null;
+}
+
+/** A rewrite of the same signal file within this time is skipped; precision is not worth the writes. */
+const REWRITE_AFTER_MS = 10_000;
+
+function signalFile(agentId: string, instance: string, kind: SignalKind, checkout: string): string {
+  const digest = createHash("sha256").update(`${kind}\0${checkout}`).digest("hex").slice(0, 24);
+  return path.join(stateDir(), "signals", segment(agentId), segment(instance), `${digest}.json`);
+}
+
+/**
+ * Records that an instance was seen in a checkout. One file per agent,
+ * instance, kind and checkout, so parallel hooks never overwrite each other's
+ * checkouts.
+ */
+export function writeSignal(record: SignalRecord): void {
+  const file = signalFile(record.agentId, record.instance, record.kind, record.checkout);
+  try {
+    if (record.at - statSync(file).mtimeMs < REWRITE_AFTER_MS) return;
+  } catch {
+    // Not written yet.
+  }
+  writeJson(file, record);
+}
+
+function parseSignal(value: unknown): SignalRecord | undefined {
+  if (!isRecord(value)) return undefined;
+  const agentId = str(value.agentId);
+  const instance = str(value.instance);
+  const checkout = str(value.checkout);
+  const kind = value.kind === "cwd" || value.kind === "target" ? value.kind : undefined;
+  const at = typeof value.at === "number" ? value.at : undefined;
+  if (!agentId || !instance || !checkout || !kind || at === undefined) return undefined;
+  const proc = isRecord(value.process) ? value.process : undefined;
+  const processRef =
+    proc && typeof proc.pid === "number" && typeof proc.start === "string"
+      ? { pid: proc.pid, start: proc.start }
+      : null;
+  return {
+    agentId,
+    instance,
+    checkout,
+    kind,
+    at,
+    harness: str(value.harness) ?? "unknown",
+    process: processRef,
+    sessionId: str(value.sessionId) ?? null,
+  };
+}
+
+function listDir(directory: string): string[] {
+  try {
+    return readdirSync(directory);
+  } catch {
+    return [];
+  }
+}
+
+/** Every signal on record; unreadable files are skipped. */
+export function readSignals(): SignalRecord[] {
+  const root = path.join(stateDir(), "signals");
+  const signals: SignalRecord[] = [];
+  for (const agent of listDir(root)) {
+    for (const instance of listDir(path.join(root, agent))) {
+      for (const name of listDir(path.join(root, agent, instance))) {
+        if (!name.endsWith(".json")) continue;
+        const signal = parseSignal(readJson(path.join(root, agent, instance, name)));
+        if (signal) signals.push(signal);
+      }
+    }
+  }
+  return signals;
+}
+
+/** Removes signal files older than `before` (ms since the epoch); the plugin calls this. */
+export function pruneSignals(before: number): void {
+  const root = path.join(stateDir(), "signals");
+  for (const agent of listDir(root)) {
+    for (const instance of listDir(path.join(root, agent))) {
+      const directory = path.join(root, agent, instance);
+      for (const name of listDir(directory)) {
+        const file = path.join(directory, name);
+        try {
+          if (statSync(file).mtimeMs < before) rmSync(file, { force: true });
+        } catch {
+          // Already gone.
+        }
+      }
+      if (listDir(directory).length === 0) rmSync(directory, { recursive: true, force: true });
+    }
+    if (listDir(path.join(root, agent)).length === 0) {
+      rmSync(path.join(root, agent), { recursive: true, force: true });
+    }
+  }
+}
+
+/** The agent ids that have signals on record. */
+export function signalAgents(): string[] {
+  return listDir(path.join(stateDir(), "signals"));
+}
+
+// ---------------------------------------------------------------- agents snapshot
+
+export interface Snapshot {
+  readonly daemon: ProcessRef | null;
+  readonly updatedAt: number;
+  readonly agents: readonly AgentInfo[];
+}
+
+function agentsFile(): string {
+  return path.join(stateDir(), "agents.json");
+}
+
+const STATUSES = new Set<AgentStatus>(["initializing", "idle", "running", "error", "closed"]);
+
+function parseAgent(value: unknown): AgentInfo | undefined {
+  if (!isRecord(value)) return undefined;
+  const id = str(value.id);
+  const status = str(value.status) as AgentStatus | undefined;
+  if (!id || !status || !STATUSES.has(status)) return undefined;
+  return {
+    id,
+    title: str(value.title) ?? null,
+    provider: str(value.provider) ?? "unknown",
+    status,
+    backgroundCount: typeof value.backgroundCount === "number" ? value.backgroundCount : 0,
+    parentAgentId: str(value.parentAgentId) ?? null,
+    cwd: str(value.cwd) ?? "",
+    sessionId: str(value.sessionId) ?? null,
+    predecessor: str(value.predecessor) ?? null,
+  };
+}
+
+export function readSnapshot(): Snapshot | undefined {
+  const value = readJson(agentsFile());
+  if (!isRecord(value) || !Array.isArray(value.agents)) return undefined;
+  const daemon = isRecord(value.daemon) ? value.daemon : undefined;
+  return {
+    daemon:
+      daemon && typeof daemon.pid === "number" && typeof daemon.start === "string"
+        ? { pid: daemon.pid, start: daemon.start }
+        : null,
+    updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
+    agents: value.agents.map(parseAgent).filter((agent) => agent !== undefined),
+  };
+}
+
+export function writeSnapshot(snapshot: Snapshot): void {
+  writeJson(agentsFile(), snapshot);
+}
+
+export function removeSnapshot(): void {
+  rmSync(agentsFile(), { force: true });
+}
+
+// ---------------------------------------------------------------- overrides
+
+function overrideFile(agentId: string): string {
+  return path.join(stateDir(), "overrides", `${segment(agentId)}.json`);
+}
+
+export function readOverride(agentId: string): Override | undefined {
+  const value = readJson(overrideFile(agentId));
+  if (!isRecord(value)) return undefined;
+  const checkout = str(value.checkout);
+  return checkout && typeof value.setAt === "number" ? { checkout, setAt: value.setAt } : undefined;
+}
+
+export function readOverrides(): Map<string, Override> {
+  const overrides = new Map<string, Override>();
+  for (const name of listDir(path.join(stateDir(), "overrides"))) {
+    if (!name.endsWith(".json")) continue;
+    const agentId = name.slice(0, -".json".length);
+    const override = readOverride(agentId);
+    if (override) overrides.set(agentId, override);
+  }
+  return overrides;
+}
+
+export function writeOverride(agentId: string, override: Override): void {
+  writeJson(overrideFile(agentId), override);
+}
+
+export function clearOverride(agentId: string): void {
+  rmSync(overrideFile(agentId), { force: true });
+}
+
+// ---------------------------------------------------------------- announcements
+
+function announcedFile(agentId: string): string {
+  return path.join(stateDir(), "notified", `${segment(agentId)}.json`);
+}
+
+export function readAnnounced(agentId: string): Announced | undefined {
+  const value = readJson(announcedFile(agentId));
+  if (!isRecord(value)) return undefined;
+  const session = str(value.session);
+  const epoch = str(value.epoch);
+  const key = str(value.key);
+  return session !== undefined && epoch !== undefined && key !== undefined
+    ? { session, epoch, key }
+    : undefined;
+}
+
+export function writeAnnounced(agentId: string, announced: Announced): void {
+  writeJson(announcedFile(agentId), announced);
+}
+
+// ---------------------------------------------------------------- cleanup
+
+/** Forgets everything about an archived or removed agent. */
+export function forgetAgent(agentId: string): void {
+  const id = segment(agentId);
+  rmSync(path.join(stateDir(), "signals", id), { recursive: true, force: true });
+  rmSync(overrideFile(agentId), { force: true });
+  rmSync(announcedFile(agentId), { force: true });
+}
+
+/** Makes the agent's next user prompt count as its first, as after compaction. */
+export function forgetAnnounced(agentId: string): void {
+  rmSync(announcedFile(agentId), { force: true });
+}

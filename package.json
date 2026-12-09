@@ -1,0 +1,46 @@
+{
+  "name": "paseo-peers",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tells each Paseo agent which other Paseo agents are active in its git checkout, across Claude Code, Codex, omp, OpenCode, and Antigravity.",
+  "license": "AGPL-3.0-only",
+  "author": "Josua Müller <hypnotox@pm.me>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hypnotox/paseo-peers.git"
+  },
+  "type": "module",
+  "exports": {
+    "./server": "./dist/opencode-plugin.mjs"
+  },
+  "omp": {
+    "extensions": [
+      "./dist/omp-extension.mjs"
+    ]
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "bundle": "node scripts/bundle.ts",
+    "bundle:check": "node scripts/bundle.ts --check",
+    "format": "biome check --linter-enabled=false --write",
+    "format:check": "biome check --linter-enabled=false",
+    "lint": "biome lint --error-on-warnings",
+    "deadcode": "knip",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "check:ci": "npm run format:check && npm run lint && npm run typecheck && npm run deadcode && npm run bundle:check && npm test",
+    "check": "npm run check:ci && claude plugin validate . && agy plugin validate ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "*",
+    "@getpaseo/plugin": "0.20.3",
+    "@types/node": "22",
+    "esbuild": "0.28.2",
+    "knip": "*",
+    "typescript": "*",
+    "vitest": "*",
+    "zod": "^4.4.3"
+  }
+}

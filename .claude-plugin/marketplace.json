@@ -1,0 +1,18 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "paseo-peers",
+  "description": "Tells each Paseo agent which other Paseo agents are active in its git checkout, so it avoids conflicting commits, merges, stashes or branch switches.",
+  "owner": {
+    "name": "Josua Müller",
+    "email": "hypnotox@pm.me"
+  },
+  "plugins": [
+    {
+      "name": "paseo-peers",
+      "version": "0.1.0",
+      "description": "Tells each Paseo agent which other Paseo agents are active in its git checkout, so it avoids conflicting commits, merges, stashes or branch switches.",
+      "source": "./",
+      "category": "development"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "id": "paseo-peers",
+  "name": "Checkout peers",
+  "description": "Tells each agent which other Paseo agents are active in its git checkout, and gives agents checkout_peers and set_checkout.",
+  "requirements": { "paseo": ">=0.20.3" }
+}
