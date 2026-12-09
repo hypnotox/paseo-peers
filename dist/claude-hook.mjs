@@ -358,6 +358,56 @@ function peerView(world, self, current) {
   return { checkouts, peers };
 }
 
+// harness/command.ts
+function shellTargets(command, home = process.env.HOME) {
+  const targets = [];
+  for (const segment2 of command.split(/&&|\|\||;|\||\n/)) {
+    const words = splitWords(segment2.trim());
+    if (words === void 0) continue;
+    const [first, second] = words;
+    if ((first === "cd" || first === "pushd") && second !== void 0) push(targets, second, home);
+    for (let index = 0; index < words.length - 2; index++) {
+      if (words[index] === "git" && words[index + 1] === "-C")
+        push(targets, words[index + 2], home);
+    }
+  }
+  return targets;
+}
+function push(targets, word, home) {
+  if (word === void 0 || word === "-" || /[$`*?]/.test(word)) return;
+  if (word === "~" || word.startsWith("~/")) {
+    if (home) targets.push(home + word.slice(1));
+    return;
+  }
+  if (word.startsWith("~")) return;
+  targets.push(word);
+}
+function splitWords(text) {
+  const words = [];
+  let current = "";
+  let quote;
+  let started = false;
+  for (const char of text) {
+    if (quote) {
+      if (char === quote) quote = void 0;
+      else current += char;
+    } else if (char === "'" || char === '"') {
+      quote = char;
+      started = true;
+    } else if (/\s/.test(char)) {
+      if (started) words.push(current);
+      current = "";
+      started = false;
+    } else {
+      current += char;
+      started = true;
+    }
+  }
+  if (quote) return void 0;
+  if (started) words.push(current);
+  return words;
+}
+
 // server/checkout.ts
 import { realpathSync, statSync as statSync2 } from "node:fs";
 import path2 from "node:path";
@@ -502,7 +552,6 @@ function recordToolCall(call) {
       sessionId: call.sessionId
     };
     const here = call.cwd ? checkoutOf(call.cwd, call.cache) : void 0;
-    if (here) writeSignal({ ...base, checkout: here, kind: "cwd" });
     const targets = /* @__PURE__ */ new Set();
     for (const target of call.targets) {
       if (!target) continue;
@@ -510,6 +559,8 @@ function recordToolCall(call) {
       const checkout = checkoutOf(call.cwd ? resolveAgainst(call.cwd, target) : target, call.cache);
       if (checkout) targets.add(checkout);
     }
+    const elsewhere = [...targets].some((checkout) => checkout !== here);
+    if (here && !elsewhere) writeSignal({ ...base, checkout: here, kind: "cwd" });
     for (const checkout of targets) writeSignal({ ...base, checkout, kind: "target" });
   } catch (error) {
     console.error("paseo-peers: recording a tool call failed:", error);
@@ -543,7 +594,9 @@ function isUserText(text) {
 var TARGET_KEYS = ["file_path", "notebook_path"];
 var WRITING_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 function targetsOf(toolName, input) {
-  if (!toolName || !WRITING_TOOLS.has(toolName) || !isRecord(input)) return [];
+  if (!toolName || !isRecord(input)) return [];
+  if (toolName === "Bash") return shellTargets(str(input.command) ?? "");
+  if (!WRITING_TOOLS.has(toolName)) return [];
   return TARGET_KEYS.map((key) => str(input[key])).filter((value) => value !== void 0);
 }
 function handle(input, agentId, now) {

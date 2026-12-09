@@ -5,6 +5,7 @@
 import { harnessProcess } from "../../server/proc.ts";
 import { forgetAnnounced } from "../../server/registry.ts";
 import { MAIN_INSTANCE } from "../../shared/model.ts";
+import { shellTargets } from "../command.ts";
 import { isUserText, noteForPrompt, recordToolCall } from "../core.ts";
 import { isRecord, str } from "../stdin.ts";
 
@@ -13,7 +14,9 @@ const TARGET_KEYS = ["file_path", "notebook_path"] as const;
 const WRITING_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 function targetsOf(toolName: string | undefined, input: unknown): string[] {
-  if (!toolName || !WRITING_TOOLS.has(toolName) || !isRecord(input)) return [];
+  if (!toolName || !isRecord(input)) return [];
+  if (toolName === "Bash") return shellTargets(str(input.command) ?? "");
+  if (!WRITING_TOOLS.has(toolName)) return [];
   return TARGET_KEYS.map((key) => str(input[key])).filter((value) => value !== undefined);
 }
 

@@ -34,7 +34,6 @@ export function recordToolCall(call: ToolCall): void {
       sessionId: call.sessionId,
     };
     const here = call.cwd ? checkoutOf(call.cwd, call.cache) : undefined;
-    if (here) writeSignal({ ...base, checkout: here, kind: "cwd" });
     const targets = new Set<string>();
     for (const target of call.targets) {
       if (!target) continue;
@@ -42,6 +41,9 @@ export function recordToolCall(call: ToolCall): void {
       const checkout = checkoutOf(call.cwd ? resolveAgainst(call.cwd, target) : target, call.cache);
       if (checkout) targets.add(checkout);
     }
+    // A call aimed at another checkout (`cd ../wt && make`, an edit there) did not work where it started.
+    const elsewhere = [...targets].some((checkout) => checkout !== here);
+    if (here && !elsewhere) writeSignal({ ...base, checkout: here, kind: "cwd" });
     for (const checkout of targets) writeSignal({ ...base, checkout, kind: "target" });
   } catch (error) {
     console.error("paseo-peers: recording a tool call failed:", error);
