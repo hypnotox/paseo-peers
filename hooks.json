@@ -1,0 +1,11 @@
+{
+  "paseo-peers": {
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "node ./dist/antigravity-hook.mjs" }]
+      }
+    ],
+    "PreInvocation": [{ "type": "command", "command": "node ./dist/antigravity-hook.mjs" }]
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "PreInvocation": {
+    "artifactDirectoryPath": "/home/u/.gemini/antigravity-cli/brain/CONVERSATION",
+    "conversationId": "CONVERSATION",
+    "cwd": "CWD",
+    "lastUserInput": "Do the task.",
+    "modelName": "gemini-4-neon-low",
+    "rootConversationId": "ROOT",
+    "transcriptPath": "TRANSCRIPT",
+    "workspacePaths": ["CWD"],
+    "hookEventName": "PreInvocation",
+    "initialNumSteps": 1,
+    "invocationNum": 0
+  },
+  "PostToolUse": {
+    "artifactDirectoryPath": "/home/u/.gemini/antigravity-cli/brain/CONVERSATION",
+    "conversationId": "CONVERSATION",
+    "cwd": "CWD",
+    "lastUserInput": "Do the task.",
+    "modelName": "gemini-4-neon-low",
+    "rootConversationId": "ROOT",
+    "transcriptPath": "TRANSCRIPT",
+    "workspacePaths": ["CWD"],
+    "hookEventName": "PostToolUse",
+    "error": "",
+    "result": "Tool output.",
+    "stepIdx": 2,
+    "toolCall": {
+      "args": {
+        "CommandLine": "echo hi",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "Echo"
+      },
+      "id": "call_1",
+      "name": "run_command"
+    }
+  }
+}
