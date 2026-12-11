@@ -14,6 +14,7 @@ import {
   findPeersHooks,
   HOOK_EVENTS,
   hookCommand,
+  runsPeersHook,
   withoutPeersHooks,
   withPeersHooks,
 } from "./hooks-file.ts";
@@ -139,7 +140,7 @@ async function remove(home: string, assumeYes: boolean): Promise<void> {
     // Trust goes first: its keys name positions in hooks.json, which the rewrite changes.
     await withAppServer(async (server) => {
       for (const hook of await server.userHooks(process.cwd())) {
-        if (hook.command?.includes(script)) await server.forget(hook.key);
+        if (runsPeersHook(hook.command, script)) await server.forget(hook.key);
       }
     });
     const remaining = withoutPeersHooks(document, script);

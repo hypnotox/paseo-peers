@@ -1,9 +1,8 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PluginContext } from "../harness/opencode/opencode.ts";
 import { compactionEpoch, targetsOf } from "../harness/opencode/peers.ts";
-import { readSignals, writeSignal } from "../server/registry.ts";
+import { readAnnounced, readSignals, writeSignal } from "../server/registry.ts";
 import {
   agent,
   type FakeOpenCode,
@@ -117,7 +116,7 @@ describe.each(entries)("OpenCode plugin (%s)", (_name, load) => {
       process: null,
       sessionId: "ses_b",
     });
-  const notified = () => existsSync(path.join(box.root, "state", "notified", "agent-a.json"));
+  const notified = () => readAnnounced("agent-a", "ses_root") !== undefined;
 
   describe("tool calls", () => {
     it("record the session's checkout for the main session", async () => {
@@ -227,6 +226,25 @@ describe.each(entries)("OpenCode plugin (%s)", (_name, load) => {
       oc.sessions.set("ses_root", session("ses_root", box.repo, { time: { busy: 1, idle: 2 } }));
       await userPrompt("ses_root", "next");
       expect(oc.synthetic).toHaveLength(1);
+    });
+
+    it("retries the note on the next prompt if synthetic delivery fails", async () => {
+      peerActive();
+      let fail = true;
+      oc.onSynthetic = () => {
+        if (fail) {
+          fail = false;
+          throw new Error("synthetic delivery failed");
+        }
+      };
+      await expect(userPrompt("ses_root", "first")).resolves.toBeUndefined();
+      expect(oc.synthetic).toEqual([]);
+      expect(notified()).toBe(false);
+
+      await userPrompt("ses_root", "second");
+      expect(oc.synthetic).toHaveLength(1);
+      expect(oc.synthetic[0]?.text).toContain('"Agent agent-b"');
+      expect(notified()).toBe(true);
     });
 
     it("never fail the prompt when OpenCode cannot answer", async () => {

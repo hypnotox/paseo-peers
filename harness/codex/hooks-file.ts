@@ -1,6 +1,7 @@
 // Edits Codex's user-level `hooks.json` so it runs the installed peers hook.
 // Codex keys a hook's trust by its event and position (`<file>:<event>:<group>:<handler>`),
 // so other tools' hooks must never move: new groups go last, removals only drop ours.
+import { singleCommandWords } from "../command.ts";
 import { isRecord } from "../stdin.ts";
 
 /** The events the hook handles: tool calls record signals, user prompts get the note. */
@@ -37,9 +38,21 @@ function handlersOf(group: unknown): unknown[] {
   return isRecord(group) && Array.isArray(group.hooks) ? group.hooks : [];
 }
 
+/** Whether a shell command runs the installed hook script, whatever the quoting. */
+export function runsPeersHook(command: string | undefined, scriptPath: string): boolean {
+  if (command === undefined) return false;
+  if (command === hookCommand(scriptPath)) return true;
+  const words = singleCommandWords(command);
+  if (words === undefined || words.length !== 2) return false;
+  const [binary, target] = words;
+  return (binary === "node" || binary?.endsWith("/node") === true) && target === scriptPath;
+}
+
 /** Whether a handler runs the installed script, recognized by its path whatever the quoting. */
 function runsScript(hook: unknown, scriptPath: string): boolean {
-  return isRecord(hook) && typeof hook.command === "string" && hook.command.includes(scriptPath);
+  return (
+    isRecord(hook) && typeof hook.command === "string" && runsPeersHook(hook.command, scriptPath)
+  );
 }
 
 /** Every handler, of any of the hook's events, that runs the installed script. */

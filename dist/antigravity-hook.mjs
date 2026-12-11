@@ -19,57 +19,70 @@ function str(value) {
 
 // server/proc.ts
 import { readFileSync } from "node:fs";
-function processStart(pid) {
+function processStart(pid, procRoot = "/proc") {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    return rest[19];
+    const stat = readFileSync(`${procRoot}/${pid}/stat`, "utf8");
+    const close = stat.lastIndexOf(")");
+    if (close < 0) return void 0;
+    const rest = stat.slice(close + 2).split(" ");
+    return rest[19]?.trim() || void 0;
   } catch {
     return void 0;
   }
 }
-function parentOf(pid) {
+function parentOf(pid, procRoot = "/proc") {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    const stat = readFileSync(`${procRoot}/${pid}/stat`, "utf8");
+    const close = stat.lastIndexOf(")");
+    if (close < 0) return void 0;
+    const ppid = Number(stat.slice(close + 2).split(" ")[1]);
     return Number.isInteger(ppid) && ppid > 0 ? ppid : void 0;
   } catch {
     return void 0;
   }
 }
-function hasEnv(pid, entry) {
+function hasEnv(pid, entry, procRoot = "/proc") {
   try {
-    return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(entry);
+    return readFileSync(`${procRoot}/${pid}/environ`, "utf8").split("\0").includes(entry);
   } catch {
     return false;
   }
 }
-function refOf(pid) {
-  const start = processStart(pid);
-  return start === void 0 ? void 0 : { pid, start };
-}
-function harnessProcess(agentId) {
-  const entry = `PASEO_AGENT_ID=${agentId}`;
-  let found;
-  let pid = process.ppid;
-  for (let depth = 0; depth < 16 && pid > 1; depth++) {
-    if (!hasEnv(pid, entry)) break;
-    found = pid;
-    const parent = parentOf(pid);
-    if (parent === void 0) break;
-    pid = parent;
-  }
-  return refOf(found ?? process.ppid);
-}
-function isAlive(ref) {
-  const start = processStart(ref.pid);
-  if (start !== void 0) return start === ref.start;
+function pidExists(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
-    process.kill(ref.pid, 0);
+    process.kill(pid, 0);
     return true;
   } catch (error) {
     return error.code === "EPERM";
   }
+}
+function refOf(pid, procRoot = "/proc") {
+  if (!Number.isInteger(pid) || pid <= 0) return void 0;
+  const start = processStart(pid, procRoot);
+  if (start !== void 0) return { pid, start };
+  return pidExists(pid) ? { pid, start: null } : void 0;
+}
+function harnessProcess(agentId, procRoot = "/proc") {
+  const entry = `PASEO_AGENT_ID=${agentId}`;
+  let found;
+  let pid = process.ppid;
+  for (let depth = 0; depth < 16 && pid > 1; depth++) {
+    if (!hasEnv(pid, entry, procRoot)) break;
+    found = pid;
+    const parent = parentOf(pid, procRoot);
+    if (parent === void 0) break;
+    pid = parent;
+  }
+  return refOf(found ?? process.ppid, procRoot);
+}
+function isAlive(ref, procRoot = "/proc") {
+  if (!Number.isInteger(ref.pid) || ref.pid <= 0) return false;
+  if (ref.start !== null) {
+    const start = processStart(ref.pid, procRoot);
+    if (start !== void 0) return start === ref.start;
+  }
+  return pidExists(ref.pid);
 }
 
 // shared/model.ts
@@ -197,56 +210,249 @@ function peerView(world, self, current) {
 }
 
 // harness/command.ts
+var ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+var COMMAND_PREFIXES = /* @__PURE__ */ new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "{"]);
+var GIT_ARG_FLAGS = /* @__PURE__ */ new Set([
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--config-env",
+  "--super-prefix"
+]);
+var CD_FLAGS = /* @__PURE__ */ new Set(["-L", "-P", "-e", "-@"]);
+function skipHeredocs(text, start, heredocs) {
+  let i = start;
+  for (const { delimiter, stripTabs } of heredocs) {
+    while (i < text.length) {
+      const newline = text.indexOf("\n", i);
+      const end = newline < 0 ? text.length : newline;
+      let line = text.slice(i, end);
+      if (line.endsWith("\r")) line = line.slice(0, -1);
+      if (stripTabs) line = line.replace(/^\t+/, "");
+      i = newline < 0 ? text.length : newline + 1;
+      if (line === delimiter) break;
+    }
+  }
+  return i;
+}
+function tokenizeShell(text) {
+  const segments = [];
+  let words = [];
+  let current = "";
+  let started = false;
+  let quote;
+  const heredocs = [];
+  let expectHeredoc;
+  let hadHeredoc = false;
+  let hasSeparator = false;
+  const finishWord = () => {
+    if (!started) return;
+    if (expectHeredoc) {
+      heredocs.push({ delimiter: current, stripTabs: expectHeredoc.stripTabs });
+      expectHeredoc = void 0;
+    } else {
+      words.push(current);
+    }
+    current = "";
+    started = false;
+  };
+  const finishSegment = () => {
+    finishWord();
+    if (words.length > 0) {
+      segments.push(words);
+      words = [];
+    }
+  };
+  let i = 0;
+  while (i < text.length) {
+    const char = text.charAt(i);
+    if (quote === "'") {
+      if (char === "'") quote = void 0;
+      else current += char;
+      i++;
+      continue;
+    }
+    if (quote === '"') {
+      if (char === '"') {
+        quote = void 0;
+        i++;
+      } else if (char === "\\" && i + 1 < text.length) {
+        const next = text.charAt(i + 1);
+        if (next === "\n") {
+          i += 2;
+        } else if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          current += next;
+          i += 2;
+        } else {
+          current += char;
+          i++;
+        }
+      } else {
+        current += char;
+        i++;
+      }
+      continue;
+    }
+    if (char === "\\") {
+      if (i + 1 < text.length) {
+        const next = text.charAt(i + 1);
+        if (next !== "\n") {
+          current += next;
+          started = true;
+        }
+        i += 2;
+      } else {
+        current += char;
+        started = true;
+        i++;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      started = true;
+      i++;
+      continue;
+    }
+    if (char === "#" && !started) {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (char === "\n") {
+      finishSegment();
+      hasSeparator = true;
+      i++;
+      if (expectHeredoc) {
+        return { segments, balanced: true, hadHeredoc: true, hasSeparator };
+      }
+      if (heredocs.length > 0) {
+        i = skipHeredocs(text, i, heredocs);
+        heredocs.length = 0;
+      }
+      continue;
+    }
+    if (char === " " || char === "	" || char === "\r") {
+      finishWord();
+      i++;
+      continue;
+    }
+    if (char === "<" && text[i + 1] === "<") {
+      finishWord();
+      if (text[i + 2] === "<") {
+        i += 3;
+      } else if (text[i + 2] === "-") {
+        expectHeredoc = { stripTabs: true };
+        hadHeredoc = true;
+        i += 3;
+      } else {
+        expectHeredoc = { stripTabs: false };
+        hadHeredoc = true;
+        i += 2;
+      }
+      continue;
+    }
+    if ((char === ">" || char === "<") && text[i + 1] === "&" || char === "&" && text[i + 1] === ">") {
+      finishWord();
+      i += 2;
+      continue;
+    }
+    if (char === "&" && text[i + 1] === "&" || char === "|" && text[i + 1] === "|") {
+      finishSegment();
+      hasSeparator = true;
+      i += 2;
+      continue;
+    }
+    if (char === ";" || char === "|" || char === "&" || char === "(" || char === ")") {
+      finishSegment();
+      hasSeparator = true;
+      i++;
+      continue;
+    }
+    current += char;
+    started = true;
+    i++;
+  }
+  if (quote !== void 0) {
+    return { segments, balanced: false, hadHeredoc, hasSeparator };
+  }
+  finishSegment();
+  return { segments, balanced: true, hadHeredoc, hasSeparator };
+}
+function resolveWord(word, home) {
+  if (!word || word === "-" || /[$`*?]/.test(word)) return void 0;
+  if (word === "~" || word.startsWith("~/")) {
+    return home ? home + word.slice(1) : void 0;
+  }
+  if (word.startsWith("~")) return void 0;
+  return word;
+}
+function cdTarget(words, start, home) {
+  let index = start;
+  while (index < words.length) {
+    const arg = words[index];
+    if (arg === void 0) break;
+    if (arg === "--") {
+      index++;
+      break;
+    }
+    if (CD_FLAGS.has(arg)) {
+      index++;
+      continue;
+    }
+    break;
+  }
+  return resolveWord(words[index], home);
+}
+function gitTarget(words, start, home) {
+  let dir;
+  let index = start;
+  while (index < words.length) {
+    const arg = words[index];
+    if (arg === void 0) break;
+    let raw;
+    if (arg === "-C") {
+      raw = words[index + 1];
+      index += 2;
+    } else if (arg.startsWith("-C") && arg.length > 2) {
+      raw = arg.slice(2);
+      index += 1;
+    } else if (GIT_ARG_FLAGS.has(arg)) {
+      index += 2;
+      continue;
+    } else if (arg === "--") {
+      break;
+    } else if (arg.startsWith("-")) {
+      index += 1;
+      continue;
+    } else {
+      break;
+    }
+    const resolved = resolveWord(raw, home);
+    if (resolved === void 0) return void 0;
+    dir = dir === void 0 || resolved.startsWith("/") ? resolved : `${dir.replace(/\/+$/, "")}/${resolved}`;
+  }
+  return dir;
+}
 function shellTargets(command, home = process.env.HOME) {
   const targets = [];
-  const heredoc = command.indexOf("<<");
-  const bodyStart = heredoc < 0 ? -1 : command.indexOf("\n", heredoc);
-  const commands = bodyStart < 0 ? command : command.slice(0, bodyStart);
-  for (const segment2 of commands.split(/&&|\|\||;|\||\n/)) {
-    const words = splitWords(segment2.trim());
-    if (words === void 0) continue;
-    const [first, second] = words;
-    if ((first === "cd" || first === "pushd") && second !== void 0) push(targets, second, home);
-    for (let index = 0; index < words.length - 2; index++) {
-      if (words[index] === "git" && words[index + 1] === "-C")
-        push(targets, words[index + 2], home);
+  for (const words of tokenizeShell(command).segments) {
+    let cmdIndex = 0;
+    while (cmdIndex < words.length) {
+      const word = words[cmdIndex];
+      if (word === void 0 || !COMMAND_PREFIXES.has(word) && !ENV_ASSIGN.test(word)) break;
+      cmdIndex++;
+    }
+    const cmd = words[cmdIndex];
+    if (cmd === "cd" || cmd === "pushd") {
+      const target = cdTarget(words, cmdIndex + 1, home);
+      if (target !== void 0) targets.push(target);
+    } else if (cmd === "git" || cmd?.endsWith("/git")) {
+      const target = gitTarget(words, cmdIndex + 1, home);
+      if (target !== void 0) targets.push(target);
     }
   }
   return targets;
-}
-function push(targets, word, home) {
-  if (word === void 0 || word === "-" || /[$`*?]/.test(word)) return;
-  if (word === "~" || word.startsWith("~/")) {
-    if (home) targets.push(home + word.slice(1));
-    return;
-  }
-  if (word.startsWith("~")) return;
-  targets.push(word);
-}
-function splitWords(text) {
-  const words = [];
-  let current = "";
-  let quote;
-  let started = false;
-  for (const char of text) {
-    if (quote) {
-      if (char === quote) quote = void 0;
-      else current += char;
-    } else if (char === "'" || char === '"') {
-      quote = char;
-      started = true;
-    } else if (/\s/.test(char)) {
-      if (started) words.push(current);
-      current = "";
-      started = false;
-    } else {
-      current += char;
-      started = true;
-    }
-  }
-  if (quote) return void 0;
-  if (started) words.push(current);
-  return words;
 }
 
 // server/checkout.ts
@@ -336,17 +542,37 @@ function isRecord2(value) {
 function str2(value) {
   return typeof value === "string" ? value : void 0;
 }
+function parseProcessRef(value) {
+  if (!isRecord2(value)) return null;
+  if (typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid <= 0) return null;
+  if (typeof value.start === "string") return { pid: value.pid, start: value.start };
+  if (value.start === null) return { pid: value.pid, start: null };
+  return null;
+}
 var REWRITE_AFTER_MS = 1e4;
 function signalFile(agentId, instance, kind, checkout) {
   const digest = createHash("sha256").update(`${kind}\0${checkout}`).digest("hex").slice(0, 24);
   return path2.join(stateDir(), "signals", segment(agentId), segment(instance), `${digest}.json`);
 }
+function shouldSkipRewrite(file, record) {
+  let mtimeMs;
+  try {
+    mtimeMs = statSync2(file).mtimeMs;
+  } catch {
+    return false;
+  }
+  if (record.at - mtimeMs >= REWRITE_AFTER_MS) return false;
+  if (record.kind !== "target") return true;
+  const override = readOverride(record.agentId);
+  if (override === void 0 || override.checkout === record.checkout || record.at < override.setAt) {
+    return true;
+  }
+  const existing = parseSignal(readJson(file));
+  return existing !== void 0 && existing.at >= override.setAt;
+}
 function writeSignal(record) {
   const file = signalFile(record.agentId, record.instance, record.kind, record.checkout);
-  try {
-    if (record.at - statSync2(file).mtimeMs < REWRITE_AFTER_MS) return;
-  } catch {
-  }
+  if (shouldSkipRewrite(file, record)) return;
   writeJson(file, record);
 }
 function parseSignal(value) {
@@ -357,8 +583,7 @@ function parseSignal(value) {
   const kind = value.kind === "cwd" || value.kind === "target" ? value.kind : void 0;
   const at = typeof value.at === "number" ? value.at : void 0;
   if (!agentId || !instance || !checkout || !kind || at === void 0) return void 0;
-  const proc = isRecord2(value.process) ? value.process : void 0;
-  const processRef = proc && typeof proc.pid === "number" && typeof proc.start === "string" ? { pid: proc.pid, start: proc.start } : null;
+  const processRef = parseProcessRef(value.process);
   return {
     agentId,
     instance,
@@ -415,9 +640,8 @@ function parseAgent(value) {
 function readSnapshot() {
   const value = readJson(agentsFile());
   if (!isRecord2(value) || !Array.isArray(value.agents)) return void 0;
-  const daemon = isRecord2(value.daemon) ? value.daemon : void 0;
   return {
-    daemon: daemon && typeof daemon.pid === "number" && typeof daemon.start === "string" ? { pid: daemon.pid, start: daemon.start } : null,
+    daemon: parseProcessRef(value.daemon),
     updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
     agents: value.agents.map(parseAgent).filter((agent) => agent !== void 0)
   };
@@ -576,7 +800,7 @@ function recordToolCall(call) {
     console.error("paseo-peers: recording a tool call failed:", error);
   }
 }
-function noteForPrompt(prompt) {
+function prepareNoteForPrompt(prompt) {
   try {
     const world = loadWorld(prompt.now);
     const current = prompt.cwd ? checkoutOf(prompt.cwd) : void 0;
@@ -588,12 +812,26 @@ function noteForPrompt(prompt) {
       prompt.epoch,
       prompt.now
     );
-    writeAnnounced(prompt.agentId, next);
-    return note;
+    return {
+      note,
+      commit: () => {
+        try {
+          writeAnnounced(prompt.agentId, next);
+        } catch (error) {
+          console.error("paseo-peers: saving the peer announcement failed:", error);
+        }
+      }
+    };
   } catch (error) {
     console.error("paseo-peers: building the peer note failed:", error);
-    return void 0;
+    return { note: void 0, commit: () => {
+    } };
   }
+}
+function noteForPrompt(prompt) {
+  const prepared = prepareNoteForPrompt(prompt);
+  prepared.commit();
+  return prepared.note;
 }
 function isUserText(text) {
   const trimmed = text.trim();

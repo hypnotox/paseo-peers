@@ -23,7 +23,7 @@ The architecture is in [the plugin/hooks decision](../decisions/plugin-snapshot-
 
 | File | Writer | Content |
 |---|---|---|
-| `signals/<agent>/<instance>/<hash>.json` | hooks | One instance (`main` or a subagent id) seen in one checkout: `kind` (`cwd` or `target`), `at`, harness, harness process `{ pid, start }`, session id. One file per agent, instance, kind and checkout, so parallel hooks never lose each other's writes. Rewrites within 10 s are skipped. |
+| `signals/<agent>/<instance>/<hash>.json` | hooks | One instance (`main` or a subagent id) seen in one checkout: `kind` (`cwd` or `target`), `at`, harness, harness process `{ pid, start }` (`start` is `null` without `/proc`), session id. One file per agent, instance, kind and checkout, so parallel hooks never lose each other's writes. Rewrites within 10 s are skipped unless a `target` signal crosses an active override's `setAt`. |
 | `agents.json` | plugin | Open agents (title, provider, status, background count, parent, cwd, harness session id, handoff predecessor) and the plugin process `{ pid, start }`. |
 | `overrides/<agent>.json` | `set_checkout` | `{ checkout, setAt }`. |
 | `notified/<agent>/<hash>.json` | hooks | `{ session, epoch, key }`: what the agent was last told, one file per harness session, so a nested session that inherits `PASEO_AGENT_ID` (a `claude -p` run from the agent's shell) keeps its own. |
@@ -33,13 +33,13 @@ The plugin deletes an agent's files on Paseo's `agent.archive.after` (never on c
 ## Signals
 
 - `harness/core.ts` `recordToolCall` turns one tool call into signals: the checkout of the call's cwd (`cwd`) and of every path the call wrote or explicitly worked in (`target`). Other path-like arguments (`pathArgs`: a file read, a search directory) are `reads`: they put the instance nowhere. When any target or read lies in another checkout than the cwd, the call records no `cwd` signal: `cd ../wt && make`, or a subagent reading a worktree by absolute path, did not work where it started.
-- `harness/command.ts` `shellTargets` finds explicit directories in shell commands: a `cd`/`pushd` starting a command segment and `git -C`, ignoring heredoc bodies; `patchTargets` reads `apply_patch`-style file headers (Codex, OpenCode). Claude Code resets the shell directory outside the project between calls, so this is the only trace of such work there (verified with Claude Code 2.1.340).
+- `harness/command.ts` `shellTargets` finds explicit directories in shell commands: `cd`/`pushd` or `git -C` in command position of a segment, honoring shell quoting and skipping heredoc bodies; `patchTargets` reads `apply_patch`-style file headers (Codex, OpenCode). Claude Code resets the shell directory outside the project between calls, so this is the only trace of such work there (verified with Claude Code 2.1.340).
 - A checkout is the real path of the nearest directory holding `.git` (directory or file), found without running `git`.
 - Prompt and turn-end hooks record nothing, so a parent waiting on a subagent in a worktree is not marked active in its root.
 
 ## Model (`shared/model.ts`)
 
-- **Liveness:** with a snapshot whose plugin process still runs, Paseo decides which agents are open (closed agents and their signals are dropped). Without one, a signal counts only while its harness process runs (`/proc/<pid>/stat` start time guards against PID reuse).
+- **Liveness:** with a snapshot whose plugin process still runs, Paseo decides which agents are open (closed agents and their signals are dropped). Without one, a signal counts only while its harness process runs (`/proc/<pid>/stat` start time guards against PID reuse; without `/proc`, process refs record `start: null` and fall back to `kill -0`).
 - **Active checkouts:** checkouts with a signal in the last 5 minutes; if the agent is running or has background work, also the checkout of its newest signal; if it has none yet, its home (checkout of Paseo's cwd).
 - **Override:** while set, `cwd` signals elsewhere are ignored, `target` signals elsewhere count only after `setAt`, and the declared checkout counts as signalled at `setAt` or the newest later signal. An override whose checkout no longer exists is ignored (`server/world.ts`).
 - **Peers of A:** active agents in A's checkouts (plus its current one) except A, its Paseo descendants, and the agent it replaced through a paseo-continuity handoff. Parents and siblings are peers; a child of another agent shows its parent; harness subagents roll up into a count, or "via N subagents" when only they put the agent there.

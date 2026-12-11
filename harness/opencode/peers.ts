@@ -7,7 +7,7 @@ import { isAlive, type ProcessRef } from "../../server/proc.ts";
 import { readSnapshot } from "../../server/registry.ts";
 import { MAIN_INSTANCE } from "../../shared/model.ts";
 import { patchTargets, shellTargets } from "../command.ts";
-import { isUserText, noteForPrompt, pathArgs, recordToolCall } from "../core.ts";
+import { isUserText, pathArgs, prepareNoteForPrompt, recordToolCall } from "../core.ts";
 import { isRecord, str } from "../stdin.ts";
 import type { ExecuteAfter, PluginContext, SessionInfo, SessionPrompt } from "./opencode.ts";
 
@@ -111,21 +111,23 @@ export class OpenCodePeers {
     const agentId = agentOf(session.id);
     if (!agentId) return;
     const epoch = compactionEpoch(await this.#session.context({ sessionID: session.id }));
-    const note = noteForPrompt({
+    const prepared = prepareNoteForPrompt({
       agentId,
       cwd: session.location.directory,
       session: session.id,
       epoch,
       now: Date.now(),
     });
-    if (!note) return;
-    await this.#session.synthetic({
-      sessionID: session.id,
-      text: note,
-      metadata: { source: "paseo-peers" },
-      delivery: "steer",
-      resume: false,
-    });
+    if (prepared.note) {
+      await this.#session.synthetic({
+        sessionID: session.id,
+        text: prepared.note,
+        metadata: { source: "paseo-peers" },
+        delivery: "steer",
+        resume: false,
+      });
+    }
+    prepared.commit();
   }
 
   async #rootOf(session: SessionInfo): Promise<string> {

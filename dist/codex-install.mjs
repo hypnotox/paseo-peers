@@ -120,6 +120,171 @@ var CodexAppServer = class _CodexAppServer {
   }
 };
 
+// harness/command.ts
+function skipHeredocs(text, start, heredocs) {
+  let i = start;
+  for (const { delimiter, stripTabs } of heredocs) {
+    while (i < text.length) {
+      const newline = text.indexOf("\n", i);
+      const end = newline < 0 ? text.length : newline;
+      let line = text.slice(i, end);
+      if (line.endsWith("\r")) line = line.slice(0, -1);
+      if (stripTabs) line = line.replace(/^\t+/, "");
+      i = newline < 0 ? text.length : newline + 1;
+      if (line === delimiter) break;
+    }
+  }
+  return i;
+}
+function tokenizeShell(text) {
+  const segments = [];
+  let words = [];
+  let current = "";
+  let started = false;
+  let quote;
+  const heredocs = [];
+  let expectHeredoc;
+  let hadHeredoc = false;
+  let hasSeparator = false;
+  const finishWord = () => {
+    if (!started) return;
+    if (expectHeredoc) {
+      heredocs.push({ delimiter: current, stripTabs: expectHeredoc.stripTabs });
+      expectHeredoc = void 0;
+    } else {
+      words.push(current);
+    }
+    current = "";
+    started = false;
+  };
+  const finishSegment = () => {
+    finishWord();
+    if (words.length > 0) {
+      segments.push(words);
+      words = [];
+    }
+  };
+  let i = 0;
+  while (i < text.length) {
+    const char = text.charAt(i);
+    if (quote === "'") {
+      if (char === "'") quote = void 0;
+      else current += char;
+      i++;
+      continue;
+    }
+    if (quote === '"') {
+      if (char === '"') {
+        quote = void 0;
+        i++;
+      } else if (char === "\\" && i + 1 < text.length) {
+        const next = text.charAt(i + 1);
+        if (next === "\n") {
+          i += 2;
+        } else if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          current += next;
+          i += 2;
+        } else {
+          current += char;
+          i++;
+        }
+      } else {
+        current += char;
+        i++;
+      }
+      continue;
+    }
+    if (char === "\\") {
+      if (i + 1 < text.length) {
+        const next = text.charAt(i + 1);
+        if (next !== "\n") {
+          current += next;
+          started = true;
+        }
+        i += 2;
+      } else {
+        current += char;
+        started = true;
+        i++;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      started = true;
+      i++;
+      continue;
+    }
+    if (char === "#" && !started) {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (char === "\n") {
+      finishSegment();
+      hasSeparator = true;
+      i++;
+      if (expectHeredoc) {
+        return { segments, balanced: true, hadHeredoc: true, hasSeparator };
+      }
+      if (heredocs.length > 0) {
+        i = skipHeredocs(text, i, heredocs);
+        heredocs.length = 0;
+      }
+      continue;
+    }
+    if (char === " " || char === "	" || char === "\r") {
+      finishWord();
+      i++;
+      continue;
+    }
+    if (char === "<" && text[i + 1] === "<") {
+      finishWord();
+      if (text[i + 2] === "<") {
+        i += 3;
+      } else if (text[i + 2] === "-") {
+        expectHeredoc = { stripTabs: true };
+        hadHeredoc = true;
+        i += 3;
+      } else {
+        expectHeredoc = { stripTabs: false };
+        hadHeredoc = true;
+        i += 2;
+      }
+      continue;
+    }
+    if ((char === ">" || char === "<") && text[i + 1] === "&" || char === "&" && text[i + 1] === ">") {
+      finishWord();
+      i += 2;
+      continue;
+    }
+    if (char === "&" && text[i + 1] === "&" || char === "|" && text[i + 1] === "|") {
+      finishSegment();
+      hasSeparator = true;
+      i += 2;
+      continue;
+    }
+    if (char === ";" || char === "|" || char === "&" || char === "(" || char === ")") {
+      finishSegment();
+      hasSeparator = true;
+      i++;
+      continue;
+    }
+    current += char;
+    started = true;
+    i++;
+  }
+  if (quote !== void 0) {
+    return { segments, balanced: false, hadHeredoc, hasSeparator };
+  }
+  finishSegment();
+  return { segments, balanced: true, hadHeredoc, hasSeparator };
+}
+function singleCommandWords(command) {
+  const { segments, balanced, hadHeredoc, hasSeparator } = tokenizeShell(command);
+  if (!balanced || hadHeredoc || hasSeparator || segments.length !== 1) return void 0;
+  return segments[0];
+}
+
 // harness/codex/hooks-file.ts
 var HOOK_EVENTS = ["PostToolUse", "UserPromptSubmit"];
 function peersHandler(command) {
@@ -136,8 +301,16 @@ function groupsOf(document, event) {
 function handlersOf(group) {
   return isRecord(group) && Array.isArray(group.hooks) ? group.hooks : [];
 }
+function runsPeersHook(command, scriptPath) {
+  if (command === void 0) return false;
+  if (command === hookCommand(scriptPath)) return true;
+  const words = singleCommandWords(command);
+  if (words === void 0 || words.length !== 2) return false;
+  const [binary, target] = words;
+  return (binary === "node" || binary?.endsWith("/node") === true) && target === scriptPath;
+}
 function runsScript(hook, scriptPath) {
-  return isRecord(hook) && typeof hook.command === "string" && hook.command.includes(scriptPath);
+  return isRecord(hook) && typeof hook.command === "string" && runsPeersHook(hook.command, scriptPath);
 }
 function findPeersHooks(document, scriptPath) {
   const positions = [];
@@ -298,7 +471,7 @@ async function remove(home, assumeYes) {
   if (count > 0) {
     await withAppServer(async (server) => {
       for (const hook of await server.userHooks(process.cwd())) {
-        if (hook.command?.includes(script)) await server.forget(hook.key);
+        if (runsPeersHook(hook.command, script)) await server.forget(hook.key);
       }
     });
     const remaining = withoutPeersHooks(document, script);

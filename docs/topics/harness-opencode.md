@@ -16,7 +16,7 @@ The package's `exports["./server"]` points OpenCode at `dist/opencode-plugin.mjs
 | Hook | Effect |
 |---|---|
 | `ctx.tool.hook("execute.after")` | Signal for instance `main` (root session) or the child session's id (subagent); cwd = the calling session's `location.directory`, read on every call; session id = the root session. |
-| `ctx.session.hook("prompt")` | Note for a user prompt to an idle root session, stored by `ctx.session.synthetic({ delivery: "steer", resume: false })` right before the prompt; session = root session id, epoch = id of the last completed `compaction` message in `ctx.session.context()`, else `"0"`. |
+| `ctx.session.hook("prompt")` | Note for a user prompt to an idle root session, stored by `ctx.session.synthetic({ delivery: "steer", resume: false })` right before the prompt (announcement state is saved only after `synthetic` succeeds); session = root session id, epoch = id of the last completed `compaction` message in `ctx.session.context()`, else `"0"`. |
 
 Targets: `path` of `edit` and `write` (`filePath` accepted too), the `*** Add File:`, `Update File:`, `Delete File:` and `Move to:` headers of `patch` (`patchText`, or the whole input when it is a string), and `shell`'s `workdir` plus `shellTargets` of its `command`, resolved from the `workdir`. Relative paths resolve against the session directory, as the tools do.
 

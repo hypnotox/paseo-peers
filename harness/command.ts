@@ -1,6 +1,290 @@
+const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const COMMAND_PREFIXES = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "{"]);
+
+/** Global `git` options that consume the following argument before the subcommand. */
+const GIT_ARG_FLAGS = new Set([
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--config-env",
+  "--super-prefix",
+]);
+
+const CD_FLAGS = new Set(["-L", "-P", "-e", "-@"]);
+
+interface Heredoc {
+  readonly delimiter: string;
+  readonly stripTabs: boolean;
+}
+
+interface TokenizedShell {
+  readonly segments: string[][];
+  readonly balanced: boolean;
+  readonly hadHeredoc: boolean;
+  readonly hasSeparator: boolean;
+}
+
+function skipHeredocs(text: string, start: number, heredocs: readonly Heredoc[]): number {
+  let i = start;
+  for (const { delimiter, stripTabs } of heredocs) {
+    while (i < text.length) {
+      const newline = text.indexOf("\n", i);
+      const end = newline < 0 ? text.length : newline;
+      let line = text.slice(i, end);
+      if (line.endsWith("\r")) line = line.slice(0, -1);
+      if (stripTabs) line = line.replace(/^\t+/, "");
+      i = newline < 0 ? text.length : newline + 1;
+      if (line === delimiter) break;
+    }
+  }
+  return i;
+}
+
+/**
+ * Splits a POSIX shell command string into command segments of unquoted words,
+ * honoring single quotes, double quotes, backslash escapes, comments, and
+ * heredoc bodies.
+ */
+function tokenizeShell(text: string): TokenizedShell {
+  const segments: string[][] = [];
+  let words: string[] = [];
+  let current = "";
+  let started = false;
+  let quote: "'" | '"' | undefined;
+  const heredocs: Heredoc[] = [];
+  let expectHeredoc: { stripTabs: boolean } | undefined;
+  let hadHeredoc = false;
+  let hasSeparator = false;
+
+  const finishWord = () => {
+    if (!started) return;
+    if (expectHeredoc) {
+      heredocs.push({ delimiter: current, stripTabs: expectHeredoc.stripTabs });
+      expectHeredoc = undefined;
+    } else {
+      words.push(current);
+    }
+    current = "";
+    started = false;
+  };
+
+  const finishSegment = () => {
+    finishWord();
+    if (words.length > 0) {
+      segments.push(words);
+      words = [];
+    }
+  };
+
+  let i = 0;
+  while (i < text.length) {
+    const char = text.charAt(i);
+    if (quote === "'") {
+      if (char === "'") quote = undefined;
+      else current += char;
+      i++;
+      continue;
+    }
+    if (quote === '"') {
+      if (char === '"') {
+        quote = undefined;
+        i++;
+      } else if (char === "\\" && i + 1 < text.length) {
+        const next = text.charAt(i + 1);
+        if (next === "\n") {
+          i += 2;
+        } else if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          current += next;
+          i += 2;
+        } else {
+          current += char;
+          i++;
+        }
+      } else {
+        current += char;
+        i++;
+      }
+      continue;
+    }
+
+    // Outside quotes.
+    if (char === "\\") {
+      if (i + 1 < text.length) {
+        const next = text.charAt(i + 1);
+        if (next !== "\n") {
+          current += next;
+          started = true;
+        }
+        i += 2;
+      } else {
+        current += char;
+        started = true;
+        i++;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      started = true;
+      i++;
+      continue;
+    }
+    if (char === "#" && !started) {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (char === "\n") {
+      finishSegment();
+      hasSeparator = true;
+      i++;
+      if (expectHeredoc) {
+        // Malformed heredoc without a delimiter: stop before misreading following lines as commands.
+        return { segments, balanced: true, hadHeredoc: true, hasSeparator };
+      }
+      if (heredocs.length > 0) {
+        i = skipHeredocs(text, i, heredocs);
+        heredocs.length = 0;
+      }
+      continue;
+    }
+    if (char === " " || char === "\t" || char === "\r") {
+      finishWord();
+      i++;
+      continue;
+    }
+    if (char === "<" && text[i + 1] === "<") {
+      finishWord();
+      if (text[i + 2] === "<") {
+        // Here-string (`<<<`), not a heredoc.
+        i += 3;
+      } else if (text[i + 2] === "-") {
+        expectHeredoc = { stripTabs: true };
+        hadHeredoc = true;
+        i += 3;
+      } else {
+        expectHeredoc = { stripTabs: false };
+        hadHeredoc = true;
+        i += 2;
+      }
+      continue;
+    }
+    // Redirection operators containing `&` (`>&`, `<&`, `&>`) do not start a new command segment.
+    if (
+      ((char === ">" || char === "<") && text[i + 1] === "&") ||
+      (char === "&" && text[i + 1] === ">")
+    ) {
+      finishWord();
+      i += 2;
+      continue;
+    }
+    if ((char === "&" && text[i + 1] === "&") || (char === "|" && text[i + 1] === "|")) {
+      finishSegment();
+      hasSeparator = true;
+      i += 2;
+      continue;
+    }
+    if (char === ";" || char === "|" || char === "&" || char === "(" || char === ")") {
+      finishSegment();
+      hasSeparator = true;
+      i++;
+      continue;
+    }
+    current += char;
+    started = true;
+    i++;
+  }
+
+  if (quote !== undefined) {
+    return { segments, balanced: false, hadHeredoc, hasSeparator };
+  }
+  finishSegment();
+  return { segments, balanced: true, hadHeredoc, hasSeparator };
+}
+
+/**
+ * Parses a single simple shell command into its unquoted words, or undefined
+ * when the string is empty, has unbalanced quotes, or uses shell operators or
+ * heredocs.
+ */
+export function singleCommandWords(command: string): string[] | undefined {
+  const { segments, balanced, hadHeredoc, hasSeparator } = tokenizeShell(command);
+  if (!balanced || hadHeredoc || hasSeparator || segments.length !== 1) return undefined;
+  return segments[0];
+}
+
+function resolveWord(word: string | undefined, home: string | undefined): string | undefined {
+  if (!word || word === "-" || /[$`*?]/.test(word)) return undefined;
+  if (word === "~" || word.startsWith("~/")) {
+    return home ? home + word.slice(1) : undefined;
+  }
+  if (word.startsWith("~")) return undefined;
+  return word;
+}
+
+function cdTarget(
+  words: readonly string[],
+  start: number,
+  home: string | undefined,
+): string | undefined {
+  let index = start;
+  while (index < words.length) {
+    const arg = words[index];
+    if (arg === undefined) break;
+    if (arg === "--") {
+      index++;
+      break;
+    }
+    if (CD_FLAGS.has(arg)) {
+      index++;
+      continue;
+    }
+    break;
+  }
+  return resolveWord(words[index], home);
+}
+
+function gitTarget(
+  words: readonly string[],
+  start: number,
+  home: string | undefined,
+): string | undefined {
+  let dir: string | undefined;
+  let index = start;
+  while (index < words.length) {
+    const arg = words[index];
+    if (arg === undefined) break;
+    let raw: string | undefined;
+    if (arg === "-C") {
+      raw = words[index + 1];
+      index += 2;
+    } else if (arg.startsWith("-C") && arg.length > 2) {
+      raw = arg.slice(2);
+      index += 1;
+    } else if (GIT_ARG_FLAGS.has(arg)) {
+      index += 2;
+      continue;
+    } else if (arg === "--") {
+      break;
+    } else if (arg.startsWith("-")) {
+      index += 1;
+      continue;
+    } else {
+      break;
+    }
+    const resolved = resolveWord(raw, home);
+    if (resolved === undefined) return undefined;
+    dir =
+      dir === undefined || resolved.startsWith("/")
+        ? resolved
+        : `${dir.replace(/\/+$/, "")}/${resolved}`;
+  }
+  return dir;
+}
+
 /**
  * The directories a shell command explicitly works in: the argument of a
- * `cd`/`pushd` that starts a command segment, and of `git -C`. Harnesses may
+ * `cd`/`pushd` or `git -C` in command position of any segment. Harnesses may
  * reset the shell's directory between calls (Claude Code does outside its
  * project), so `cd ../wt && make` is the only trace of working elsewhere.
  * Variables, `~user` and command substitutions are not expanded; such
@@ -8,58 +292,23 @@
  */
 export function shellTargets(command: string, home = process.env.HOME): string[] {
   const targets: string[] = [];
-  // A heredoc's body is data, not commands: read only up to the line that opens it.
-  const heredoc = command.indexOf("<<");
-  const bodyStart = heredoc < 0 ? -1 : command.indexOf("\n", heredoc);
-  const commands = bodyStart < 0 ? command : command.slice(0, bodyStart);
-  for (const segment of commands.split(/&&|\|\||;|\||\n/)) {
-    const words = splitWords(segment.trim());
-    if (words === undefined) continue;
-    const [first, second] = words;
-    if ((first === "cd" || first === "pushd") && second !== undefined) push(targets, second, home);
-    for (let index = 0; index < words.length - 2; index++) {
-      if (words[index] === "git" && words[index + 1] === "-C")
-        push(targets, words[index + 2], home);
+  for (const words of tokenizeShell(command).segments) {
+    let cmdIndex = 0;
+    while (cmdIndex < words.length) {
+      const word = words[cmdIndex];
+      if (word === undefined || (!COMMAND_PREFIXES.has(word) && !ENV_ASSIGN.test(word))) break;
+      cmdIndex++;
+    }
+    const cmd = words[cmdIndex];
+    if (cmd === "cd" || cmd === "pushd") {
+      const target = cdTarget(words, cmdIndex + 1, home);
+      if (target !== undefined) targets.push(target);
+    } else if (cmd === "git" || cmd?.endsWith("/git")) {
+      const target = gitTarget(words, cmdIndex + 1, home);
+      if (target !== undefined) targets.push(target);
     }
   }
   return targets;
-}
-
-function push(targets: string[], word: string | undefined, home: string | undefined): void {
-  if (word === undefined || word === "-" || /[$`*?]/.test(word)) return;
-  if (word === "~" || word.startsWith("~/")) {
-    if (home) targets.push(home + word.slice(1));
-    return;
-  }
-  if (word.startsWith("~")) return;
-  targets.push(word);
-}
-
-/** Splits on whitespace, honoring single and double quotes; undefined for unbalanced quotes. */
-function splitWords(text: string): string[] | undefined {
-  const words: string[] = [];
-  let current = "";
-  let quote: string | undefined;
-  let started = false;
-  for (const char of text) {
-    if (quote) {
-      if (char === quote) quote = undefined;
-      else current += char;
-    } else if (char === "'" || char === '"') {
-      quote = char;
-      started = true;
-    } else if (/\s/.test(char)) {
-      if (started) words.push(current);
-      current = "";
-      started = false;
-    } else {
-      current += char;
-      started = true;
-    }
-  }
-  if (quote) return undefined;
-  if (started) words.push(current);
-  return words;
 }
 
 /** Files an `apply_patch`-style patch adds, updates, deletes or moves to. */

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   findPeersHooks,
   hookCommand,
+  runsPeersHook,
   withoutPeersHooks,
   withPeersHooks,
 } from "../harness/codex/hooks-file.ts";
@@ -27,6 +28,18 @@ const EXISTING = {
 describe("hookCommand", () => {
   it("quotes the path for POSIX shells and fish", () => {
     expect(hookCommand("/a b/it's.mjs")).toBe("node '/a b/it'\\''s.mjs'");
+  });
+
+  it("matches only commands that run the exact installed script under node", () => {
+    const quoted = "/home/o'brien/.codex/hooks/paseo-peers.mjs";
+    expect(runsPeersHook(hookCommand(quoted), quoted)).toBe(true);
+    expect(runsPeersHook(`node "${quoted}"`, quoted)).toBe(true);
+    expect(runsPeersHook(`/usr/local/bin/node '${SCRIPT}'`, SCRIPT)).toBe(true);
+    expect(runsPeersHook(`node '${SCRIPT}.bak'`, SCRIPT)).toBe(false);
+    expect(runsPeersHook(`${COMMAND} --extra`, SCRIPT)).toBe(false);
+    expect(runsPeersHook(`${COMMAND} && true`, SCRIPT)).toBe(false);
+    expect(runsPeersHook(`echo '${SCRIPT}'`, SCRIPT)).toBe(false);
+    expect(runsPeersHook(undefined, SCRIPT)).toBe(false);
   });
 });
 
@@ -99,5 +112,50 @@ describe("withoutPeersHooks", () => {
     expect(withoutPeersHooks(shared, SCRIPT)).toEqual({
       hooks: { PostToolUse: [{ matcher: "*", hooks: [CONTINUITY] }] },
     });
+  });
+
+  it("handles an apostrophe in CODEX_HOME without duplicating or leaving hooks behind", () => {
+    const quotedScript = "/home/o'brien/.codex/hooks/paseo-peers.mjs";
+    const quotedCommand = hookCommand(quotedScript);
+    const first = withPeersHooks(EXISTING, quotedScript, quotedCommand);
+    expect(first.changed).toEqual(["PostToolUse", "UserPromptSubmit"]);
+    expect(findPeersHooks(first.document, quotedScript)).toEqual([
+      { event: "PostToolUse", group: 1, handler: 0 },
+      { event: "UserPromptSubmit", group: 1, handler: 0 },
+    ]);
+
+    const second = withPeersHooks(first.document, quotedScript, quotedCommand);
+    expect(second).toEqual({ document: first.document, changed: [] });
+    expect(withoutPeersHooks(first.document, quotedScript)).toEqual(EXISTING);
+  });
+
+  it("does not match another handler whose script path starts with the installed hook path", () => {
+    const similar = {
+      type: "command",
+      command: `node '${SCRIPT}.bak'`,
+      timeout: 10,
+    };
+    const wrapped = {
+      type: "command",
+      command: `${COMMAND} --other`,
+      timeout: 10,
+    };
+    const doc = {
+      hooks: {
+        PostToolUse: [{ hooks: [similar] }],
+        UserPromptSubmit: [{ hooks: [wrapped] }],
+      },
+    };
+    expect(findPeersHooks(doc, SCRIPT)).toEqual([]);
+
+    const installed = withPeersHooks(doc, SCRIPT, COMMAND);
+    expect(installed.changed).toEqual(["PostToolUse", "UserPromptSubmit"]);
+    expect(installed.document).toEqual({
+      hooks: {
+        PostToolUse: [{ hooks: [similar] }, { hooks: [OURS] }],
+        UserPromptSubmit: [{ hooks: [wrapped] }, { hooks: [OURS] }],
+      },
+    });
+    expect(withoutPeersHooks(installed.document, SCRIPT)).toEqual(doc);
   });
 });

@@ -74,8 +74,20 @@ export interface Prompt {
   readonly now: number;
 }
 
-/** The peer note to attach to a user prompt, if any, saving what the agent was told. Never throws. */
-export function noteForPrompt(prompt: Prompt): string | undefined {
+/** A peer note computed for a prompt, with delivery recorded only once `commit` runs. */
+export interface PromptNote {
+  readonly note: string | undefined;
+  /** Saves what the agent was told (or that no note was due). Never throws. */
+  commit(): void;
+}
+
+/**
+ * Computes the peer note for a user prompt without saving delivery yet, for
+ * integrations whose delivery step can fail (such as OpenCode's async synthetic
+ * message). Call `commit()` once delivery succeeds, or right away when `note`
+ * is undefined. Never throws.
+ */
+export function prepareNoteForPrompt(prompt: Prompt): PromptNote {
   try {
     const world = loadWorld(prompt.now);
     const current = prompt.cwd ? checkoutOf(prompt.cwd) : undefined;
@@ -87,12 +99,27 @@ export function noteForPrompt(prompt: Prompt): string | undefined {
       prompt.epoch,
       prompt.now,
     );
-    writeAnnounced(prompt.agentId, next);
-    return note;
+    return {
+      note,
+      commit: () => {
+        try {
+          writeAnnounced(prompt.agentId, next);
+        } catch (error) {
+          console.error("paseo-peers: saving the peer announcement failed:", error);
+        }
+      },
+    };
   } catch (error) {
     console.error("paseo-peers: building the peer note failed:", error);
-    return undefined;
+    return { note: undefined, commit: () => {} };
   }
+}
+
+/** The peer note to attach to a user prompt, if any, saving what the agent was told. Never throws. */
+export function noteForPrompt(prompt: Prompt): string | undefined {
+  const prepared = prepareNoteForPrompt(prompt);
+  prepared.commit();
+  return prepared.note;
 }
 
 /**

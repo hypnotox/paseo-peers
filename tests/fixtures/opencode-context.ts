@@ -25,6 +25,7 @@ export interface FakeOpenCode {
   readonly sessions: Map<string, SessionInfo>;
   readonly contexts: Map<string, unknown[]>;
   readonly synthetic: SyntheticCall[];
+  onSynthetic?: (input: SyntheticCall) => void | Promise<void>;
   afterTool(event: ExecuteAfter): Promise<void>;
   prompt(event: SessionPrompt): Promise<void>;
 }
@@ -35,29 +36,29 @@ export function fakeOpenCode(): FakeOpenCode {
   const synthetic: SyntheticCall[] = [];
   let afterTool: ((event: ExecuteAfter) => Promise<void>) | undefined;
   let prompt: ((event: SessionPrompt) => Promise<void>) | undefined;
-  const ctx: PluginContext = {
-    session: {
-      get: async ({ sessionID }) => {
-        const session = sessions.get(sessionID);
-        if (!session) throw new Error(`no session ${sessionID}`);
-        return session;
+  const fake: FakeOpenCode = {
+    ctx: {
+      session: {
+        get: async ({ sessionID }) => {
+          const session = sessions.get(sessionID);
+          if (!session) throw new Error(`no session ${sessionID}`);
+          return session;
+        },
+        context: async ({ sessionID }) => contexts.get(sessionID) ?? [],
+        synthetic: async (input) => {
+          await fake.onSynthetic?.(input);
+          synthetic.push(input);
+        },
+        hook: async (_name, callback) => {
+          prompt = callback;
+        },
       },
-      context: async ({ sessionID }) => contexts.get(sessionID) ?? [],
-      synthetic: async (input) => {
-        synthetic.push(input);
-      },
-      hook: async (_name, callback) => {
-        prompt = callback;
+      tool: {
+        hook: async (_name, callback) => {
+          afterTool = callback;
+        },
       },
     },
-    tool: {
-      hook: async (_name, callback) => {
-        afterTool = callback;
-      },
-    },
-  };
-  return {
-    ctx,
     sessions,
     contexts,
     synthetic,
@@ -70,6 +71,7 @@ export function fakeOpenCode(): FakeOpenCode {
       return prompt(event);
     },
   };
+  return fake;
 }
 
 export function session(

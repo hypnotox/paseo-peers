@@ -56,6 +56,14 @@ function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+function parseProcessRef(value: unknown): ProcessRef | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid <= 0) return null;
+  if (typeof value.start === "string") return { pid: value.pid, start: value.start };
+  if (value.start === null) return { pid: value.pid, start: null };
+  return null;
+}
+
 // ---------------------------------------------------------------- signals
 
 export interface SignalRecord extends Signal {
@@ -71,6 +79,29 @@ function signalFile(agentId: string, instance: string, kind: SignalKind, checkou
   return path.join(stateDir(), "signals", segment(agentId), segment(instance), `${digest}.json`);
 }
 
+function shouldSkipRewrite(file: string, record: SignalRecord): boolean {
+  let mtimeMs: number;
+  try {
+    mtimeMs = statSync(file).mtimeMs;
+  } catch {
+    return false;
+  }
+  if (record.at - mtimeMs >= REWRITE_AFTER_MS) return false;
+  if (record.kind !== "target") return true;
+  const override = readOverride(record.agentId);
+  if (
+    override === undefined ||
+    override.checkout === record.checkout ||
+    record.at < override.setAt
+  ) {
+    return true;
+  }
+  // A target signal elsewhere counts only when `at >= override.setAt`; do not skip
+  // a rewrite that crosses that boundary from a pre-override signal to a post-override one.
+  const existing = parseSignal(readJson(file));
+  return existing !== undefined && existing.at >= override.setAt;
+}
+
 /**
  * Records that an instance was seen in a checkout. One file per agent,
  * instance, kind and checkout, so parallel hooks never overwrite each other's
@@ -78,11 +109,7 @@ function signalFile(agentId: string, instance: string, kind: SignalKind, checkou
  */
 export function writeSignal(record: SignalRecord): void {
   const file = signalFile(record.agentId, record.instance, record.kind, record.checkout);
-  try {
-    if (record.at - statSync(file).mtimeMs < REWRITE_AFTER_MS) return;
-  } catch {
-    // Not written yet.
-  }
+  if (shouldSkipRewrite(file, record)) return;
   writeJson(file, record);
 }
 
@@ -94,11 +121,7 @@ function parseSignal(value: unknown): SignalRecord | undefined {
   const kind = value.kind === "cwd" || value.kind === "target" ? value.kind : undefined;
   const at = typeof value.at === "number" ? value.at : undefined;
   if (!agentId || !instance || !checkout || !kind || at === undefined) return undefined;
-  const proc = isRecord(value.process) ? value.process : undefined;
-  const processRef =
-    proc && typeof proc.pid === "number" && typeof proc.start === "string"
-      ? { pid: proc.pid, start: proc.start }
-      : null;
+  const processRef = parseProcessRef(value.process);
   return {
     agentId,
     instance,
@@ -199,12 +222,8 @@ function parseAgent(value: unknown): AgentInfo | undefined {
 export function readSnapshot(): Snapshot | undefined {
   const value = readJson(agentsFile());
   if (!isRecord(value) || !Array.isArray(value.agents)) return undefined;
-  const daemon = isRecord(value.daemon) ? value.daemon : undefined;
   return {
-    daemon:
-      daemon && typeof daemon.pid === "number" && typeof daemon.start === "string"
-        ? { pid: daemon.pid, start: daemon.start }
-        : null,
+    daemon: parseProcessRef(value.daemon),
     updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
     agents: value.agents.map(parseAgent).filter((agent) => agent !== undefined),
   };
