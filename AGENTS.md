@@ -24,6 +24,10 @@ Edit `AGENTS.md` and `CLAUDE.md` directly; they are author-owned (`./awf docs ag
 
 Before committing, review the full diff, stage the complete change, then run `npm run check` and `./awf check`.
 
+## Releases
+
+Every install tracks `main`, and Claude Code updates an installed plugin only when its version changes. So a release needs its own `chore(release)` commit that bumps the version, following semantic versioning, to the same value in `package.json`, `plugin.json`, `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`.
+
 ## References
 
 - [README.md](README.md): user-facing behavior and installation.
