@@ -9,10 +9,10 @@ import { isUserText, noteForPrompt, pathArgs, recordToolCall } from "../core.ts"
 import { isRecord, str } from "../stdin.ts";
 import { checkpointCount, newestSteps, personPrompt, requestText } from "./transcript.ts";
 
+type SystemMessageStep = { systemMessage: { systemMessage: string } };
+
 /** What the hook prints; `{}` changes nothing. */
-export type HookOutput =
-  | Record<string, never>
-  | { injectSteps: [{ systemMessage: { systemMessage: string } }] };
+export type HookOutput = Record<string, never> | { injectSteps: [SystemMessageStep] };
 
 const NOTHING: HookOutput = {};
 
