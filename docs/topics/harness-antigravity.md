@@ -27,7 +27,7 @@ Packaging rules:
 
 - It skips steps that are not the model's (`source` other than `MODEL`), such as steps other hooks injected into the same call (`SYSTEM_SDK`).
 - It stops at the first `MODEL` step: background-task and subagent wake-ups write their `SYSTEM` step only after the call's hooks ran, so the model spoke last.
-- A `USER_INPUT` step with source `USER_EXPLICIT` is a person's prompt. agy wraps its text in `<USER_REQUEST>`. Text starting with `/` is a slash command and gets no note (`isUserText`).
+- For a `USER_INPUT` step with source `USER_EXPLICIT`, the hook unwraps `<USER_REQUEST>` and applies the [shared prompt filter](peer-model.md#recognizing-user-prompts).
 
 The compaction epoch needs the whole file. `checkpointCount` streams it in 64 KiB blocks (`harness/jsonl.ts`) and JSON-parses only lines containing `"CHECKPOINT"`, counting top-level `type === "CHECKPOINT"` steps so quoted strings and nested objects never match. agy has no compaction hook.
 
@@ -57,5 +57,5 @@ Verified on 2026-12-09 with agy 1.5.27 headless in a throwaway git project with 
 - **Not run inside Paseo:** the bundle was not run under a real Paseo daemon (ACP) with the Paseo plugin publishing `agents.json`. The payload shapes and the `/compact` transcript shape under ACP come from probes and from paseo-continuity transcripts.
 - **Background completions with a changed peer set:** a background completion that arrives while the model is still busy continues the running turn (`invocationNum` above 0), as it did in the run where a peer joined. A completion that started its own turn (`invocationNum: 0`) got no note, but only in a run with an unchanged peer set.
 - **Untried automatic sources:** `schedule` timer wake-ups and `USER_IMPLICIT` prompts were not tried. A turn whose previous model call wrote no `MODEL` step would expose an older prompt; the stored announcement keeps that from repeating an unchanged note.
-- **Messages Paseo sends as the user:** a prompt another plugin sends through Paseo is a `USER_EXPLICIT` step and gets the note like a person's prompt, unless it consists only of `<inserted-context>` blocks (paseo-continuity's continue message after compaction), which `isUserText` treats as automatic.
+- **Messages Paseo sends as the user:** the hook test uses a simulated `USER_EXPLICIT` step with a Paseo peer message. Whether ACP preserves the marker in the transcript was not tested live.
 - **Antigravity IDE:** hooks are reported not to fire there; only the CLI is covered.

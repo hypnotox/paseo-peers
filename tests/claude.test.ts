@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handle } from "../harness/claude/claude.ts";
 import { refOf } from "../server/proc.ts";
 import { readAnnounced, readSignals, writeOverride, writeSignal } from "../server/registry.ts";
+import { AGENT_MESSAGE } from "./fixtures/paseo.ts";
 
 const BUNDLE = fileURLToPath(new URL("../dist/claude-hook.mjs", import.meta.url));
 const ME = "claude-agent-1";
@@ -202,6 +203,7 @@ describe("Claude Code hook", () => {
 
     // Automatic/subagent prompts are skipped without saving announcement state.
     expect(prompt("/compact")).toBeUndefined();
+    expect(prompt(AGENT_MESSAGE)).toBeUndefined();
     expect(prompt("<task-notification>done</task-notification>")).toBeUndefined();
     expect(prompt("hi", { agent_id: "sub-1" })).toBeUndefined();
     expect(readAnnounced(ME, SESSION)).toBeUndefined();

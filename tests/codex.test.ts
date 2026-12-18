@@ -15,6 +15,8 @@ import { compactionEpoch } from "../harness/codex/rollout.ts";
 import { patchTargets } from "../harness/command.ts";
 import { refOf } from "../server/proc.ts";
 import { readAnnounced, readSignals, writeOverride, writeSignal } from "../server/registry.ts";
+import { ACTIVE_WINDOW_MS } from "../shared/model.ts";
+import { AGENT_MESSAGE, AGENT_NOTIFICATION } from "./fixtures/paseo.ts";
 
 const FIXTURES = new URL("fixtures/codex/", import.meta.url);
 const PAYLOAD_TEXT = readFileSync(new URL("payloads.json", FIXTURES), "utf8");
@@ -203,6 +205,27 @@ describe("PostToolUse", () => {
 });
 
 describe("UserPromptSubmit", () => {
+  it("leaves a peer announcement and the later all-clear for the next human prompt", () => {
+    paseoWithPeer();
+    const human = payload("UserPromptSubmit");
+    const session = String(human.session_id);
+    expect(run({ ...human, prompt: AGENT_MESSAGE })).toBeUndefined();
+    expect(readAnnounced(ME, session)).toBeUndefined();
+    expect(run(human)).toMatchObject({
+      hookSpecificOutput: { additionalContext: expect.stringContaining('"Peer work"') },
+    });
+
+    const announced = readAnnounced(ME, session);
+    expect(announced?.key).toContain(PEER);
+    const later = Date.now() + ACTIVE_WINDOW_MS + 1;
+    expect(run({ ...human, prompt: AGENT_NOTIFICATION }, later)).toBeUndefined();
+    expect(readAnnounced(ME, session)).toEqual(announced);
+    expect(run(human, later)).toMatchObject({
+      hookSpecificOutput: { additionalContext: expect.stringContaining("No other Paseo agents") },
+    });
+    expect(run(human, later)).toBeUndefined();
+  });
+
   it("adds the note to the first prompt and not to the next one", () => {
     paseoWithPeer();
     const output = run(payload("UserPromptSubmit"));

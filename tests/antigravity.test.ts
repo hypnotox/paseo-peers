@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handle } from "../harness/antigravity/antigravity.ts";
 import { refOf } from "../server/proc.ts";
 import { readAnnounced, readSignals, writeSignal } from "../server/registry.ts";
+import { AGENT_MESSAGE } from "./fixtures/paseo.ts";
 
 const FIXTURES = new URL("fixtures/antigravity/", import.meta.url);
 const BUNDLE = fileURLToPath(new URL("../dist/antigravity-hook.mjs", import.meta.url));
@@ -211,7 +212,17 @@ describe("PreInvocation", () => {
 
   it("stays silent on automatic turns, slash commands, later calls and subagents", () => {
     paseoWithPeer();
+    const agentPrompt = path.join(dir, "agent.jsonl");
+    writeFileSync(
+      agentPrompt,
+      JSON.stringify({
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        content: `<USER_REQUEST>\n${AGENT_MESSAGE}\n</USER_REQUEST>`,
+      }),
+    );
     const quiet = [
+      prompt(agentPrompt),
       prompt(transcript("wake-up.jsonl")),
       prompt(transcript("compact-command.jsonl")),
       prompt(transcript("user-prompt.jsonl"), { invocationNum: 1 }),

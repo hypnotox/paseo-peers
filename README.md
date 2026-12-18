@@ -15,7 +15,7 @@ Supports **Claude Code**, **Codex**, **omp**, **OpenCode**, and **Antigravity** 
 
 ## How it works
 
-- **When the note comes:** only with a user message, never mid-turn: on a session's first message when other agents are active, and whenever the set of peers changes (including "no other agents anymore"). After compaction or `/clear`, the next message counts as the first again. Slash commands, background-task completions and subagent wake-ups carry no note.
+- **When the note comes:** only with a user prompt. The first prompt gets a note if peers are active. Later prompts get one when the set of peers changes, including when everyone leaves. After compaction or `/clear`, the next user prompt counts as the first again. Slash commands, agent messages and automatic notifications leave the note pending. A batch that also contains a person's prompt still counts.
 - **Active:** an open agent that is running (including background work and subagents) or used a tool in the last 5 minutes.
 - **Where an agent works:** the git top-level of its working directory, of files its tools wrote, and of directories its shell commands `cd` or `git -C` into. A subagent working in a worktree puts its agent in that worktree, not in the root.
 - **Who counts:** every other active agent in the checkout, including the agent's Paseo parent and siblings. An agent's own subagents and Paseo children never count. Another agent's subagents are attributed to it.

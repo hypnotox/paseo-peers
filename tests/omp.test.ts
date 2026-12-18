@@ -7,6 +7,7 @@ import type { ToolResultEvent } from "../harness/omp/omp.ts";
 import { refOf } from "../server/proc.ts";
 import { readSignals, writeOverride, writeSignal } from "../server/registry.ts";
 import { fakeOmp } from "./fixtures/omp-fake.ts";
+import { AGENT_MESSAGE } from "./fixtures/paseo.ts";
 
 const AGENT = "agent-a-0001";
 const PEER = "agent-b-0002";
@@ -204,12 +205,13 @@ describe("omp peer note", () => {
     expect(omp.prompt({}, { cwd: repo, id: "session-2", branch: compacted })).toBeDefined();
   });
 
-  it("skips subagents, revives and slash commands without using up the first note", () => {
+  it("skips subagents, revives, peer messages and slash commands without using up the first note", () => {
     peerIn(repo);
     const omp = setup();
     expect(omp.prompt({}, { cwd: repo, kind: "sub", agentId: "0-Task" })).toBeUndefined();
     expect(omp.prompt({ reason: "revive", prompt: "" }, { cwd: repo })).toBeUndefined();
     expect(omp.prompt({ prompt: "/compact" }, { cwd: repo })).toBeUndefined();
+    expect(omp.prompt({ prompt: AGENT_MESSAGE }, { cwd: repo })).toBeUndefined();
     expect(omp.prompt({}, { cwd: repo })).toBeDefined();
   });
 

@@ -20,7 +20,7 @@ The package's `exports["./server"]` points OpenCode at `dist/opencode-plugin.mjs
 
 Targets: `path` of `edit` and `write` (`filePath` accepted too), the `*** Add File:`, `Update File:`, `Delete File:` and `Move to:` column-0 headers of `patch` (`patchText`, or the whole input when it is a string), and `shell`'s `workdir` (as `toolCwd`) plus `shellTargets` of its `command`, resolved from `workdir`. A `workdir` in the session's own checkout counts only as `cwd`, not `target`. Relative paths resolve against `workdir ?? location.directory`, as the tools do.
 
-Prompts are skipped when they are `delivery: "queue"`, carry a truthy `metadata.automation`, start with `/`, go to a child session (`parentID`), or arrive while the session runs (`time.busy` after `time.idle`, a prompt steered mid-turn). The process recorded with signals is the OpenCode server (`process.pid`), shared by every session it serves. Each `setup` (one per location) keeps a bounded parent-chain cache and a bounded, short-TTL (30 s) checkout cache; hooks catch and log every error.
+Prompts are skipped when they are `delivery: "queue"`, carry a truthy `metadata.automation`, fail the [shared prompt filter](peer-model.md#recognizing-user-prompts), go to a child session (`parentID`), or arrive while the session runs (`time.busy` after `time.idle`, a prompt steered mid-turn). The process recorded with signals is the OpenCode server (`process.pid`), shared by every session it serves. Each `setup` (one per location) keeps a bounded parent-chain cache and a bounded, short-TTL (30 s) checkout cache. Hooks catch and log every error.
 
 ## Facts (OpenCode 2.5.0, `@opencode/plugin` 2.5.0 types and isolated trials)
 
@@ -46,6 +46,6 @@ Unit tests (`tests/opencode.test.ts`) run the same scenarios against the source 
 ## Gaps
 
 - Custom commands (`session.command`) cannot be told from typed prompts and get a due note. `/compact` and `/summarize` never do.
-- Prompts Paseo or other plugins send without `metadata.automation` count as user prompts, unless they consist only of `<inserted-context>` blocks (paseo-continuity's continue message after compaction), which `isUserText` treats as automatic.
+- Peer message tests supply the Paseo marker in `prompt.text` through a fake plugin context. Whether the server preserves it under Paseo was not tested live.
 - Queued prompts (`delivery: "queue"`) get no note, because a steered note stored before them would be delivered alone; the next idle prompt carries it.
 - Not run: paseo-continuity's compaction and handoff with both plugins under a live Paseo daemon, the freeform `patch` input (OpenAI custom tools), a `patch` call, a session moved to another directory, a prompt OpenCode rejects after the hook (its note would carry over, per agent-wallclock's reading of the source), and the hook overhead per tool call (one `session.get`, plus one per uncached ancestor, and an `agents.json` read).

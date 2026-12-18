@@ -167,13 +167,32 @@ export function noteForPrompt(prompt: Prompt): string | undefined {
   return prepared.note;
 }
 
-/**
- * Whether a prompt is a person's message. Not: slash commands (paseo-continuity's
- * `/compact`; a leading absolute path is still a message), harness task
- * notifications, and prompts made only of inserted-context blocks, such as
- * paseo-continuity's continue message after compaction.
- */
+// Paseo 0.21.6 writes kind first and the body's UTF-16 length last.
+const PASEO_MARKER =
+  /^<paseo-message kind="(agent-message|agent-notification|schedule|change-request-update|user-message)" message-id="[^"<>]+"(?: [a-z-]+="[^"<>]*")* length="(\d+)"\/>$/;
+
+/** Whether a prompt contains a person's message, including in a mixed Paseo batch. */
 export function isUserText(text: string): boolean {
+  // Read backwards by length so marker syntax quoted in a body stays part of that body.
+  let rest = text.trimEnd();
+  while (rest.endsWith("/>")) {
+    const end = rest.lastIndexOf("\n\n<paseo-message ");
+    if (end < 0) break;
+    const marker = PASEO_MARKER.exec(rest.slice(end + 2));
+    if (!marker) break;
+    const start = end - Number(marker[2]);
+    if (start < 0) break;
+
+    if (marker[1] === "user-message" && isUserBody(rest.slice(start, end))) return true;
+    // Codex joins separate input blocks directly. Paseo joins plain strings with newlines.
+    rest = rest.slice(0, start).trimEnd();
+    if (!rest) return false;
+  }
+  return isUserBody(rest);
+}
+
+// Plain prompts and user-message bodies share the harness and continuity exclusions.
+function isUserBody(text: string): boolean {
   const trimmed = text.trim();
   if (/^\/[^\s/]+(\s|$)/.test(trimmed)) return false;
   if (trimmed.startsWith("<task-notification>")) return false;

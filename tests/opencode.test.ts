@@ -13,6 +13,7 @@ import {
   sandbox,
   session,
 } from "./fixtures/opencode-context.ts";
+import { AGENT_MESSAGE } from "./fixtures/paseo.ts";
 
 describe("toolPathsOf", () => {
   it("takes the file of edit and write calls", () => {
@@ -271,6 +272,7 @@ describe.each(entries)("OpenCode plugin (%s)", (_name, load) => {
 
     it.each([
       ["a slash command", "ses_root", "/compact", {}],
+      ["a Paseo peer message", "ses_root", AGENT_MESSAGE, {}],
       ["a queued prompt", "ses_root", "later", { delivery: "queue" }],
       ["an automation", "ses_root", "nightly", { metadata: { automation: "auto_1" } }],
       ["a subagent's prompt", "ses_child", "task", {}],

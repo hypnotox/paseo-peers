@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { refOf } from "../server/proc.ts";
 import { readSignals, writeSignal } from "../server/registry.ts";
+import { AGENT_MESSAGE } from "./fixtures/paseo.ts";
 
 const BUNDLE = fileURLToPath(new URL("../dist/codex-hook.mjs", import.meta.url));
 const PAYLOADS = JSON.parse(
@@ -59,7 +60,7 @@ describe("bundled Codex hook", () => {
     expect(readSignals()).toEqual([]);
   });
 
-  it("prints the note as additionalContext", () => {
+  it("prints additionalContext on the human prompt following a peer message", () => {
     const agent = (id: string, title: string) => ({
       id,
       title,
@@ -86,7 +87,9 @@ describe("bundled Codex hook", () => {
       process: null,
       sessionId: null,
     });
-    const output = JSON.parse(runHook(PAYLOADS.UserPromptSubmit ?? {}, ME));
+    const human = PAYLOADS.UserPromptSubmit ?? {};
+    expect(runHook({ ...human, prompt: AGENT_MESSAGE }, ME)).toBe("");
+    const output = JSON.parse(runHook(human, ME));
     expect(output.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit");
     expect(output.hookSpecificOutput.additionalContext).toContain('"Peer work"');
   });

@@ -15,7 +15,7 @@ The repository root is the Claude Code plugin (`.claude-plugin/`, `hooks/hooks.j
 | Event | Mode | Effect |
 |---|---|---|
 | `PostToolUse`, `PostToolUseFailure` | `async: true` (never delays a call) | Signal for instance `main`, or `agent_id` in a subagent; targets: `file_path`/`notebook_path` of `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, and `shellTargets` of `Bash` commands. |
-| `UserPromptSubmit` | sync | Note as `additionalContext` for main-session user prompts; session = `session_id`, epoch fixed. |
+| `UserPromptSubmit` | sync | Note as `additionalContext` for main-session prompts that pass the [shared prompt filter](peer-model.md#recognizing-user-prompts). Session = `session_id`, epoch fixed. |
 | `SessionStart` (`compact`, `clear`) | sync | Deletes the announcement, so the next prompt counts as the first. |
 
 Command hooks rather than an in-process mod: mods reach files only through `$.fs`, and under managed settings or a Team/Enterprise login `classic.*` mod hooks are skipped.

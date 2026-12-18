@@ -1021,7 +1021,23 @@ function noteForPrompt(prompt) {
   prepared.commit();
   return prepared.note;
 }
+var PASEO_MARKER = /^<paseo-message kind="(agent-message|agent-notification|schedule|change-request-update|user-message)" message-id="[^"<>]+"(?: [a-z-]+="[^"<>]*")* length="(\d+)"\/>$/;
 function isUserText(text) {
+  let rest = text.trimEnd();
+  while (rest.endsWith("/>")) {
+    const end = rest.lastIndexOf("\n\n<paseo-message ");
+    if (end < 0) break;
+    const marker = PASEO_MARKER.exec(rest.slice(end + 2));
+    if (!marker) break;
+    const start = end - Number(marker[2]);
+    if (start < 0) break;
+    if (marker[1] === "user-message" && isUserBody(rest.slice(start, end))) return true;
+    rest = rest.slice(0, start).trimEnd();
+    if (!rest) return false;
+  }
+  return isUserBody(rest);
+}
+function isUserBody(text) {
   const trimmed = text.trim();
   if (/^\/[^\s/]+(\s|$)/.test(trimmed)) return false;
   if (trimmed.startsWith("<task-notification>")) return false;

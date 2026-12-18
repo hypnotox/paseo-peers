@@ -47,7 +47,7 @@ Method: `omp -p --no-extensions -e dist/omp-extension.mjs --session-dir <tmp> --
 - **Steered messages:** a user message steered into a running turn fires `before_agent_start` and can carry the note mid-run. Not run live.
 - **Paseo live:** the timeline mapping and coexistence with paseo-continuity's compaction and handoff come from Paseo source and a history replay, not a run under Paseo.
 - **Advisors:** an advisor's tool calls arrive with `kind: "sub"` and id `advisor`, so they record under instance `advisor`.
-- **Extension prompts:** a prompt another extension sends into the main session with `sendUserMessage` counts as user-sent.
+- **Extension prompts:** ordinary text another extension sends with `sendUserMessage` counts as user input if it passes the [shared prompt filter](peer-model.md#recognizing-user-prompts).
 - **Unrecorded writes:** `ast_edit`, files written from eval cells without a tool call, and bash commands that write elsewhere without `cd` or `git -C` leave no `target` signal.
 - **Checkout cache:** checkout lookups are cached for 30 s (`CheckoutCache`), so a newly initialized checkout (`git init`) takes up to 30 s to be noticed.
 - The interactive TUI and RPC mode were not run.

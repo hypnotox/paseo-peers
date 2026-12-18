@@ -44,6 +44,10 @@ Paseo was simulated by setting `PASEO_AGENT_ID` and `PASEO_PEERS_STATE_DIR` and 
 - A `pwd` call wrote a `cwd` signal for `main`; an `apply_patch` into a second repository wrote a `target` signal for it; a subagent's `ls` wrote a `cwd` signal under its `agent_id`.
 - With a second agent's fresh signal in the repository, the first prompt of a thread carried the note (the model quoted it verbatim) and the second prompt did not. After `thread/compact/start`, the next prompt carried it again (epoch `1`).
 
+## Paseo messages (Codex 0.178.0)
+
+In an isolated `codex app-server` with a scripted local model and simulated Paseo 0.21.6 messages, `UserPromptSubmit` preserved a single string and joined separate text inputs without a separator. The [shared prompt filter](peer-model.md#recognizing-user-prompts) handles both forms. With the bundled hook, agent-only batches left the peer list or all-clear for the next human prompt. A mixed batch received the note even when the agent spoke last.
+
 ## Gaps
 
 - Not run inside a real Paseo daemon, so which process the ancestor walk (`harnessProcess`) settles on there is not established; in the simulation the stand-in launcher also held `PASEO_AGENT_ID`.

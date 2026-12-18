@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { patchTargets, shellTargets, singleCommandWords } from "../harness/command.ts";
 import { isUserText, pathArgs } from "../harness/core.ts";
+import { AGENT_MESSAGE, AGENT_NOTIFICATION } from "./fixtures/paseo.ts";
 
 describe("shellTargets", () => {
   it("finds cd, pushd and git -C targets in each segment", () => {
@@ -72,6 +73,53 @@ describe("heredocs and patches", () => {
 });
 
 describe("isUserText", () => {
+  const user = 'Ready?\n\n<paseo-message kind="user-message" message-id="m3" length="6"/>';
+
+  it("skips Paseo deliveries with no human input", () => {
+    expect(isUserText(AGENT_MESSAGE)).toBe(false);
+    expect(isUserText(AGENT_NOTIFICATION)).toBe(false);
+    expect(isUserText(`${AGENT_MESSAGE}\n\n${AGENT_NOTIFICATION}\n`)).toBe(false);
+    expect(isUserText(AGENT_MESSAGE + AGENT_NOTIFICATION)).toBe(false);
+    expect(isUserText('Run.\n\n<paseo-message kind="schedule" message-id="m4" length="4"/>')).toBe(
+      false,
+    );
+    expect(
+      isUserText(
+        'Merged.\n\n<paseo-message kind="change-request-update" message-id="m5" source-url="https://example.org/1" length="7"/>',
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps a human message anywhere in a batch and respects quoted markers", () => {
+    expect(isUserText(`${user}\n\n${AGENT_MESSAGE}`)).toBe(true);
+    expect(isUserText(`${AGENT_MESSAGE}\n${user}`)).toBe(true);
+    expect(isUserText(AGENT_MESSAGE + user + AGENT_NOTIFICATION)).toBe(true);
+    expect(
+      isUserText(
+        `${AGENT_MESSAGE}\n\n<paseo-message kind="user-message" message-id="m6" length="${AGENT_MESSAGE.length}"/>`,
+      ),
+    ).toBe(true);
+    expect(
+      isUserText(
+        `${user}\n\n<paseo-message kind="agent-message" message-id="m7" source-agent-id="peer" length="${user.length}"/>`,
+      ),
+    ).toBe(false);
+  });
+
+  it("applies the usual exclusions to the user part of a batch", () => {
+    const block = '<inserted-context source="paseo-continuity/compact">Go on.</inserted-context>';
+    const marked = `${block}\n\n<paseo-message kind="user-message" message-id="m8" length="${block.length}"/>`;
+    expect(isUserText(AGENT_MESSAGE + marked)).toBe(false);
+    expect(isUserText(user + marked)).toBe(true);
+  });
+
+  it("preserves prose around a marker, bad lengths and textless user prompts", () => {
+    expect(isUserText(`Explain this message.\n${AGENT_MESSAGE}`)).toBe(true);
+    expect(isUserText(`${AGENT_MESSAGE}\nWhat does it mean?`)).toBe(true);
+    expect(isUserText(AGENT_MESSAGE.replace('length="13"', 'length="14"'))).toBe(true);
+    expect(isUserText("")).toBe(true);
+  });
+
   it("rejects slash commands, notifications and inserted-context-only prompts", () => {
     expect(isUserText("/compact keep the plan")).toBe(false);
     expect(isUserText("  /clear")).toBe(false);

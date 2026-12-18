@@ -50,4 +50,11 @@ The plugin deletes an agent's files on archive—never on close or `remove`—an
 
 - The compared key is the sorted peer ids per checkout with peers. A first prompt of a session (new session id or new compaction epoch) gets a note only if the key is non-empty; later prompts get one whenever the key changed, including the all-clear.
 - Notes are wrapped in `<inserted-context source="paseo-peers">`.
-- Only user prompts to a main session carry notes: `isUserText` rejects slash commands (`/name …`, so paseo-continuity's `/compact` never carries one; a leading absolute path is a message), `<task-notification>` texts, and prompts made only of `<inserted-context>` blocks (paseo-continuity's continue message after compaction; a handoff kickoff with user text after the block still counts).
+
+### Recognizing user prompts
+
+Each harness calls `isUserText` in `harness/core.ts` before computing or saving a note for the main session. An automatic prompt leaves the announcement state untouched so the next user prompt can report a change or an all-clear.
+
+Paseo 0.21.6's `agent-messages/envelope.js` and `delivery.js` append a `<paseo-message …/>` marker to each message in a batch, to individual automated deliveries and to human messages containing reserved marker syntax. Read from the end using each marker's `length` in UTF-16 code units. This keeps quoted markers inside the body they belong to. A batch can include a `user-message` anywhere. Agent messages, agent notifications, schedules and change request updates alone do not count.
+
+Plain text and `user-message` bodies use the same checks. Slash commands such as `/compact`, `<task-notification>` texts and prompts made only of `<inserted-context>` blocks are skipped. A leading absolute path, text after a handoff block and a textless prompt still count. Without a recognizable marker, ordinary prose sent by another plugin is indistinguishable from user input.
