@@ -424,11 +424,13 @@ describe("proc, registry, world, and checkout cache edge cases", () => {
     const full = path.join(notifiedDir, file);
     const oldTime = new Date(now - 60_000);
     utimesSync(full, oldTime, oldTime);
+    // Node 22 can round the requested timestamp down by a microsecond.
+    const before = statSync(full).mtimeMs;
 
     expect(
       noteForPrompt({ agentId: "me", cwd: repo, session: "s1", epoch: "0", now: now + 1000 }),
     ).toBeUndefined();
-    expect(Math.trunc(statSync(full).mtimeMs)).toBe(Math.trunc(oldTime.getTime()));
+    expect(statSync(full).mtimeMs).toBe(before);
     expect(readAnnounced("me", "s1")).toEqual({ session: "s1", epoch: "0", key: `${repo}=peer-1` });
   });
 });
