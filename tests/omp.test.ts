@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import paseoPeers, { epochOf, register, targetsOf } from "../harness/omp/extension.ts";
 import type { ToolResultEvent } from "../harness/omp/omp.ts";
 import { refOf } from "../server/proc.ts";
-import { readSignals, writeSignal } from "../server/registry.ts";
+import { readSignals, writeOverride, writeSignal } from "../server/registry.ts";
 import { fakeOmp } from "./fixtures/omp-fake.ts";
 
 const AGENT = "agent-a-0001";
@@ -104,12 +104,27 @@ describe("omp tool signals", () => {
     ]);
   });
 
-  it("records the directory bash ran in and a cd in its command", () => {
+  it("records the directory bash ran in and a cd in its command without defeating set_checkout in the same checkout", () => {
     const omp = setup();
     omp.toolResult(result("bash", { input: { command: "make" }, details: { cwd: other } }), {
       cwd: repo,
     });
     expect(signalsOf(AGENT).map((s) => [s.kind, s.checkout])).toEqual([["target", other]]);
+
+    // A hoisted `cd src` staying inside `repo` must record only `cwd`, preserving set_checkout.
+    const otherAgent = "agent-override";
+    const omp2 = fakeOmp();
+    register(omp2.pi, otherAgent, Date.now);
+    writeOverride(otherAgent, { checkout: other, setAt: Date.now() - 5000 });
+    omp2.toolResult(
+      result("bash", {
+        input: { command: "cd src && make" },
+        details: { cwd: path.join(repo, "src") },
+      }),
+      { cwd: repo },
+    );
+    expect(signalsOf(otherAgent).map((s) => [s.kind, s.checkout])).toEqual([["cwd", repo]]);
+
     expect(
       targetsOf({
         toolName: "bash",
@@ -118,7 +133,18 @@ describe("omp tool signals", () => {
         details: undefined,
         isError: false,
       }),
-    ).toEqual(["../other", "/x"]);
+    ).toEqual({ targets: [], shellTargets: ["../other", "/x"], toolCwd: undefined });
+  });
+
+  it("never throws on malformed omp events", () => {
+    const omp = setup();
+    expect(() =>
+      omp.toolResult(
+        { toolName: "edit", input: null as unknown as Record<string, unknown> },
+        { cwd: repo },
+      ),
+    ).not.toThrow();
+    expect(() => omp.prompt({ prompt: null as unknown as string }, { cwd: repo })).not.toThrow();
   });
 
   it("records a subagent's call under its own id", () => {
@@ -137,9 +163,21 @@ describe("omp tool signals", () => {
       details: undefined,
       isError: false,
     });
-    expect(targetsOf(call("write", { path: "local://notes.md" }))).toEqual([]);
-    expect(targetsOf(call("read", { path: "/etc/hosts" }))).toEqual([]);
-    expect(targetsOf(call("bash", { command: "ls" }))).toEqual([]);
+    expect(targetsOf(call("write", { path: "local://notes.md" }))).toEqual({
+      targets: [],
+      shellTargets: [],
+      toolCwd: undefined,
+    });
+    expect(targetsOf(call("read", { path: "/etc/hosts" }))).toEqual({
+      targets: [],
+      shellTargets: [],
+      toolCwd: undefined,
+    });
+    expect(targetsOf(call("bash", { command: "ls" }))).toEqual({
+      targets: [],
+      shellTargets: [],
+      toolCwd: undefined,
+    });
   });
 });
 

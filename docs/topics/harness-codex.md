@@ -11,8 +11,8 @@ Codex runs `$CODEX_HOME/hooks/paseo-peers.mjs`, a copy of `dist/codex-hook.mjs` 
 
 | Event | Effect |
 |---|---|
-| `PostToolUse` (all tools) | Signal for instance `main`, or `agent_id` in a subagent. `cwd` is the hook process's own directory (the thread's). Targets: the file headers of an `apply_patch` patch (`*** Add File:`, `*** Update File:`, `*** Delete File:`, `*** Move to:`), `shellTargets` of a `Bash` command, and the input's `cwd` when it differs from the thread's (a command's `workdir`). Relative targets resolve against the input's `cwd`. |
-| `UserPromptSubmit` | Note as `additionalContext` for main-session prompts that pass `isUserText`; session = `session_id`, epoch = the number of `compacted` records in the rollout at `transcript_path`. |
+| `PostToolUse` (all tools) | Signal for instance `main`, or `agent_id` in a subagent. `cwd` is the hook process's own directory (the thread's) and `toolCwd` is the input's `cwd` (a command's `workdir`; only becomes a `target` when its checkout differs from the thread's). Targets: the column-0 file headers of an `apply_patch` patch (`*** Add File:`, `*** Update File:`, `*** Delete File:`, `*** Move to:`) and `shellTargets` of a `Bash` command, resolved against `toolCwd`. |
+| `UserPromptSubmit` | Note as `additionalContext` for main-session prompts that pass `isUserText`; session = `session_id`, epoch = the number of `compacted` records streamed from the rollout at `transcript_path`. |
 
 A user-level hook rather than a plugin hook, because Codex ties a plugin hook's trust to a hash of the whole plugin directory, so every update would need review again.
 
@@ -50,5 +50,5 @@ Paseo was simulated by setting `PASEO_AGENT_ID` and `PASEO_PEERS_STATE_DIR` and 
 - Relies on the hook starting in the thread's directory. If Codex ever starts it in the input's `cwd`, `workdir` calls would record `cwd` signals in the other checkout instead of `target` signals.
 - `write_stdin` polls also arrive as `Bash` (agent-wallclock, Codex 0.174.0); what their `tool_input.command` holds was not checked, so text sent to a running shell may be read as a command.
 - Not trialed: direct (non-code-mode) tool calls, the legacy shell tool, MCP tools (they record only `cwd`), `/clear` in the terminal UI, and Windows.
-- The epoch reads the whole rollout on every user prompt; rollouts reach several megabytes.
+- The epoch streams the rollout file in 64 KiB blocks on every user prompt, JSON-parsing only lines containing `"compacted"`.
 - Per agent-wallclock's trials on 0.174.0, steered and queued prompts fire `UserPromptSubmit` and get the note like any user prompt; goal continuations and parent–subagent messages fire none.

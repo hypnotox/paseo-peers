@@ -121,6 +121,7 @@ var CodexAppServer = class _CodexAppServer {
 };
 
 // harness/command.ts
+var DIGITS_ONLY = /^\d+$/;
 function skipHeredocs(text, start, heredocs) {
   let i = start;
   for (const { delimiter, stripTabs } of heredocs) {
@@ -136,14 +137,17 @@ function skipHeredocs(text, start, heredocs) {
   }
   return i;
 }
-function tokenizeShell(text) {
-  const segments = [];
+function scanShell(text, start, stopOnCloseParen) {
+  const items = [];
   let words = [];
   let current = "";
   let started = false;
+  let quotedWord = false;
   let quote;
+  let after = "start";
   const heredocs = [];
   let expectHeredoc;
+  let expectRedirTarget = false;
   let hadHeredoc = false;
   let hasSeparator = false;
   const finishWord = () => {
@@ -151,20 +155,25 @@ function tokenizeShell(text) {
     if (expectHeredoc) {
       heredocs.push({ delimiter: current, stripTabs: expectHeredoc.stripTabs });
       expectHeredoc = void 0;
+    } else if (expectRedirTarget) {
+      expectRedirTarget = false;
     } else {
       words.push(current);
     }
     current = "";
     started = false;
+    quotedWord = false;
   };
-  const finishSegment = () => {
+  const finishSegment = (nextAfter) => {
     finishWord();
+    expectRedirTarget = false;
     if (words.length > 0) {
-      segments.push(words);
+      items.push({ kind: "cmd", words, after });
       words = [];
     }
+    after = nextAfter;
   };
-  let i = 0;
+  let i = start;
   while (i < text.length) {
     const char = text.charAt(i);
     if (quote === "'") {
@@ -177,6 +186,16 @@ function tokenizeShell(text) {
       if (char === '"') {
         quote = void 0;
         i++;
+      } else if (char === "$" && text[i + 1] === "(") {
+        const inner = scanShell(text, i + 2, true);
+        items.push({ kind: "subshell", items: inner.items });
+        hadHeredoc ||= inner.hadHeredoc;
+        hasSeparator = true;
+        i = inner.nextIndex;
+        if (!inner.balanced) {
+          return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+        }
+        current += "$()";
       } else if (char === "\\" && i + 1 < text.length) {
         const next = text.charAt(i + 1);
         if (next === "\n") {
@@ -200,6 +219,7 @@ function tokenizeShell(text) {
         if (next !== "\n") {
           current += next;
           started = true;
+          quotedWord = true;
         }
         i += 2;
       } else {
@@ -212,6 +232,7 @@ function tokenizeShell(text) {
     if (char === "'" || char === '"') {
       quote = char;
       started = true;
+      quotedWord = true;
       i++;
       continue;
     }
@@ -219,12 +240,47 @@ function tokenizeShell(text) {
       while (i < text.length && text[i] !== "\n") i++;
       continue;
     }
+    if (char === "$" && text[i + 1] === "(") {
+      const inner = scanShell(text, i + 2, true);
+      items.push({ kind: "subshell", items: inner.items });
+      hadHeredoc ||= inner.hadHeredoc;
+      hasSeparator = true;
+      i = inner.nextIndex;
+      if (!inner.balanced) {
+        return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+      }
+      current += "$()";
+      started = true;
+      continue;
+    }
+    if (char === "(") {
+      finishSegment("break");
+      hasSeparator = true;
+      const inner = scanShell(text, i + 1, true);
+      items.push({ kind: "subshell", items: inner.items });
+      hadHeredoc ||= inner.hadHeredoc;
+      i = inner.nextIndex;
+      if (!inner.balanced) {
+        return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+      }
+      after = "seq";
+      continue;
+    }
+    if (char === ")") {
+      finishSegment("break");
+      hasSeparator = true;
+      if (stopOnCloseParen) {
+        return { items, nextIndex: i + 1, balanced: true, hadHeredoc, hasSeparator };
+      }
+      i++;
+      continue;
+    }
     if (char === "\n") {
-      finishSegment();
+      finishSegment("seq");
       hasSeparator = true;
       i++;
       if (expectHeredoc) {
-        return { segments, balanced: true, hadHeredoc: true, hasSeparator };
+        return { items, nextIndex: i, balanced: true, hadHeredoc: true, hasSeparator };
       }
       if (heredocs.length > 0) {
         i = skipHeredocs(text, i, heredocs);
@@ -238,8 +294,15 @@ function tokenizeShell(text) {
       continue;
     }
     if (char === "<" && text[i + 1] === "<") {
-      finishWord();
+      if (started && !quotedWord && DIGITS_ONLY.test(current)) {
+        current = "";
+        started = false;
+      } else {
+        finishWord();
+      }
+      hasSeparator = true;
       if (text[i + 2] === "<") {
+        expectRedirTarget = true;
         i += 3;
       } else if (text[i + 2] === "-") {
         expectHeredoc = { stripTabs: true };
@@ -252,19 +315,43 @@ function tokenizeShell(text) {
       }
       continue;
     }
-    if ((char === ">" || char === "<") && text[i + 1] === "&" || char === "&" && text[i + 1] === ">") {
-      finishWord();
-      i += 2;
+    if (char === ">" || char === "<" || char === "&" && text[i + 1] === ">") {
+      if (started && !quotedWord && DIGITS_ONLY.test(current)) {
+        current = "";
+        started = false;
+      } else {
+        finishWord();
+      }
+      hasSeparator = true;
+      expectRedirTarget = true;
+      if (char === "&" && text[i + 1] === ">" && text[i + 2] === ">") i += 3;
+      else if (char === ">" && (text[i + 1] === ">" || text[i + 1] === "&" || text[i + 1] === "|") || char === "<" && (text[i + 1] === "&" || text[i + 1] === ">") || char === "&" && text[i + 1] === ">") {
+        i += 2;
+      } else {
+        i += 1;
+      }
       continue;
     }
-    if (char === "&" && text[i + 1] === "&" || char === "|" && text[i + 1] === "|") {
-      finishSegment();
+    if (char === "&" && text[i + 1] === "&") {
+      finishSegment("seq");
       hasSeparator = true;
       i += 2;
       continue;
     }
-    if (char === ";" || char === "|" || char === "&" || char === "(" || char === ")") {
-      finishSegment();
+    if (char === "|" && text[i + 1] === "|") {
+      finishSegment("break");
+      hasSeparator = true;
+      i += 2;
+      continue;
+    }
+    if (char === ";") {
+      finishSegment("seq");
+      hasSeparator = true;
+      i++;
+      continue;
+    }
+    if (char === "|" || char === "&") {
+      finishSegment("break");
       hasSeparator = true;
       i++;
       continue;
@@ -273,16 +360,17 @@ function tokenizeShell(text) {
     started = true;
     i++;
   }
-  if (quote !== void 0) {
-    return { segments, balanced: false, hadHeredoc, hasSeparator };
+  if (quote !== void 0 || stopOnCloseParen) {
+    return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
   }
-  finishSegment();
-  return { segments, balanced: true, hadHeredoc, hasSeparator };
+  finishSegment("seq");
+  return { items, nextIndex: i, balanced: true, hadHeredoc, hasSeparator };
 }
 function singleCommandWords(command) {
-  const { segments, balanced, hadHeredoc, hasSeparator } = tokenizeShell(command);
-  if (!balanced || hadHeredoc || hasSeparator || segments.length !== 1) return void 0;
-  return segments[0];
+  const { items, balanced, hadHeredoc, hasSeparator } = scanShell(command, 0, false);
+  if (!balanced || hadHeredoc || hasSeparator || items.length !== 1) return void 0;
+  const only = items[0];
+  return only?.kind === "cmd" ? only.words : void 0;
 }
 
 // harness/codex/hooks-file.ts

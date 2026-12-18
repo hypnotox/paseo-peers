@@ -47,8 +47,94 @@ function isAlive(ref, procRoot = "/proc") {
   return pidExists(ref.pid);
 }
 
-// harness/opencode/peers.ts
-import path3 from "node:path";
+// server/checkout.ts
+import { realpathSync, statSync } from "node:fs";
+import path from "node:path";
+var DEFAULT_TTL_MS = 3e4;
+var DEFAULT_MAX_ENTRIES = 512;
+var CheckoutCache = class {
+  #ttlMs;
+  #maxEntries;
+  #now;
+  #entries = /* @__PURE__ */ new Map();
+  constructor(options = {}) {
+    this.#ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
+    this.#maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
+    this.#now = options.now ?? Date.now;
+  }
+  lookup(directory) {
+    const entry = this.#entries.get(directory);
+    if (entry === void 0) return void 0;
+    if (this.#now() >= entry.expiresAt) {
+      this.#entries.delete(directory);
+      return void 0;
+    }
+    this.#entries.delete(directory);
+    this.#entries.set(directory, entry);
+    return { value: entry.value };
+  }
+  remember(directory, value) {
+    this.#entries.delete(directory);
+    if (this.#entries.size >= this.#maxEntries) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest !== void 0) this.#entries.delete(oldest);
+    }
+    this.#entries.set(directory, { value, expiresAt: this.#now() + this.#ttlMs });
+  }
+};
+function cacheLookup(cache, directory) {
+  if (cache === void 0) return void 0;
+  if (cache instanceof CheckoutCache) return cache.lookup(directory);
+  return cache.has(directory) ? { value: cache.get(directory) } : void 0;
+}
+function cacheRemember(cache, directory, value) {
+  if (cache === void 0) return;
+  if (cache instanceof CheckoutCache) cache.remember(directory, value);
+  else cache.set(directory, value);
+}
+function checkoutOf(target, cache) {
+  let directory;
+  try {
+    const real = realpathSync(target);
+    directory = statSync(real).isDirectory() ? real : path.dirname(real);
+  } catch {
+    directory = nearestExisting(path.resolve(target));
+    if (directory === "") return void 0;
+  }
+  const cached = cacheLookup(cache, directory);
+  if (cached !== void 0) return cached.value;
+  let current = directory;
+  for (; ; ) {
+    try {
+      statSync(path.join(current, ".git"));
+      cacheRemember(cache, directory, current);
+      return current;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        cacheRemember(cache, directory, void 0);
+        return void 0;
+      }
+      current = parent;
+    }
+  }
+}
+function nearestExisting(start) {
+  let current = start;
+  for (; ; ) {
+    try {
+      const real = realpathSync(current);
+      return statSync(real).isDirectory() ? real : path.dirname(real);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return "";
+      current = parent;
+    }
+  }
+}
+function resolveAgainst(cwd, target) {
+  return path.isAbsolute(target) ? target : path.resolve(cwd, target);
+}
 
 // server/registry.ts
 import { createHash, randomUUID } from "node:crypto";
@@ -59,13 +145,13 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
-  statSync,
+  statSync as statSync2,
   writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
-import path from "node:path";
+import path2 from "node:path";
 function stateDir() {
-  return process.env.PASEO_PEERS_STATE_DIR || path.join(homedir(), ".local", "state", "paseo-peers");
+  return process.env.PASEO_PEERS_STATE_DIR || path2.join(homedir(), ".local", "state", "paseo-peers");
 }
 function segment(value) {
   const safe = value.replace(/[^A-Za-z0-9_.-]/g, "_");
@@ -79,7 +165,7 @@ function readJson(file) {
   }
 }
 function writeJson(file, value) {
-  mkdirSync(path.dirname(file), { recursive: true });
+  mkdirSync(path2.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   writeFileSync(temporary, JSON.stringify(value));
   renameSync(temporary, file);
@@ -103,7 +189,7 @@ function parseProcessRef(value) {
 var REWRITE_AFTER_MS = 1e4;
 function signalFile(agentId, instance, kind, checkout) {
   const digest = createHash("sha256").update(`${kind}\0${checkout}`).digest("hex").slice(0, 24);
-  return path.join(stateDir(), "signals", segment(agentId), segment(instance), `${digest}.json`);
+  return path2.join(stateDir(), "signals", segment(agentId), segment(instance), `${digest}.json`);
 }
 function sameProcess(a, b) {
   return a?.pid === b?.pid && a?.start === b?.start;
@@ -111,7 +197,7 @@ function sameProcess(a, b) {
 function shouldSkipRewrite(file, record) {
   let mtimeMs;
   try {
-    mtimeMs = statSync(file).mtimeMs;
+    mtimeMs = statSync2(file).mtimeMs;
   } catch {
     return false;
   }
@@ -159,13 +245,13 @@ function listDir(directory) {
   }
 }
 function readSignals() {
-  const root = path.join(stateDir(), "signals");
+  const root = path2.join(stateDir(), "signals");
   const signals = [];
   for (const agent of listDir(root)) {
-    for (const instance of listDir(path.join(root, agent))) {
-      for (const name of listDir(path.join(root, agent, instance))) {
+    for (const instance of listDir(path2.join(root, agent))) {
+      for (const name of listDir(path2.join(root, agent, instance))) {
         if (!name.endsWith(".json")) continue;
-        const signal = parseSignal(readJson(path.join(root, agent, instance, name)));
+        const signal = parseSignal(readJson(path2.join(root, agent, instance, name)));
         if (signal) signals.push(signal);
       }
     }
@@ -173,7 +259,7 @@ function readSignals() {
   return signals;
 }
 function agentsFile() {
-  return path.join(stateDir(), "agents.json");
+  return path2.join(stateDir(), "agents.json");
 }
 var STATUSES = /* @__PURE__ */ new Set(["initializing", "idle", "running", "error", "closed"]);
 function parseAgent(value) {
@@ -203,7 +289,7 @@ function readSnapshot() {
   };
 }
 function overrideFile(agentId) {
-  return path.join(stateDir(), "overrides", `${segment(agentId)}.json`);
+  return path2.join(stateDir(), "overrides", `${segment(agentId)}.json`);
 }
 function parseOverride(value) {
   if (!isRecord(value)) return void 0;
@@ -218,10 +304,10 @@ function readOverride(agentId) {
 }
 function readOverrides() {
   const overrides = /* @__PURE__ */ new Map();
-  const dir = path.join(stateDir(), "overrides");
+  const dir = path2.join(stateDir(), "overrides");
   for (const name of listDir(dir)) {
     if (!name.endsWith(".json")) continue;
-    const parsed = parseOverride(readJson(path.join(dir, name)));
+    const parsed = parseOverride(readJson(path2.join(dir, name)));
     if (!parsed) continue;
     const agentId = parsed.agentId ?? name.slice(0, -".json".length);
     overrides.set(agentId, { checkout: parsed.checkout, setAt: parsed.setAt });
@@ -233,7 +319,7 @@ function clearOverride(agentId) {
 }
 function announcedFile(agentId, session) {
   const digest = createHash("sha256").update(session).digest("hex").slice(0, 24);
-  return path.join(stateDir(), "notified", segment(agentId), `${digest}.json`);
+  return path2.join(stateDir(), "notified", segment(agentId), `${digest}.json`);
 }
 function readAnnounced(agentId, session) {
   const value = readJson(announcedFile(agentId, session));
@@ -382,6 +468,7 @@ function peerView(world, self, current) {
 }
 
 // harness/command.ts
+import path3 from "node:path";
 var ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var COMMAND_PREFIXES = /* @__PURE__ */ new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "{"]);
 var GIT_ARG_FLAGS = /* @__PURE__ */ new Set([
@@ -393,6 +480,8 @@ var GIT_ARG_FLAGS = /* @__PURE__ */ new Set([
   "--super-prefix"
 ]);
 var CD_FLAGS = /* @__PURE__ */ new Set(["-L", "-P", "-e", "-@"]);
+var PUSHD_ROTATION = /^[+-]\d+$/;
+var DIGITS_ONLY = /^\d+$/;
 function skipHeredocs(text, start, heredocs) {
   let i = start;
   for (const { delimiter, stripTabs } of heredocs) {
@@ -408,14 +497,17 @@ function skipHeredocs(text, start, heredocs) {
   }
   return i;
 }
-function tokenizeShell(text) {
-  const segments = [];
+function scanShell(text, start, stopOnCloseParen) {
+  const items = [];
   let words = [];
   let current = "";
   let started = false;
+  let quotedWord = false;
   let quote;
+  let after = "start";
   const heredocs = [];
   let expectHeredoc;
+  let expectRedirTarget = false;
   let hadHeredoc = false;
   let hasSeparator = false;
   const finishWord = () => {
@@ -423,20 +515,25 @@ function tokenizeShell(text) {
     if (expectHeredoc) {
       heredocs.push({ delimiter: current, stripTabs: expectHeredoc.stripTabs });
       expectHeredoc = void 0;
+    } else if (expectRedirTarget) {
+      expectRedirTarget = false;
     } else {
       words.push(current);
     }
     current = "";
     started = false;
+    quotedWord = false;
   };
-  const finishSegment = () => {
+  const finishSegment = (nextAfter) => {
     finishWord();
+    expectRedirTarget = false;
     if (words.length > 0) {
-      segments.push(words);
+      items.push({ kind: "cmd", words, after });
       words = [];
     }
+    after = nextAfter;
   };
-  let i = 0;
+  let i = start;
   while (i < text.length) {
     const char = text.charAt(i);
     if (quote === "'") {
@@ -449,6 +546,16 @@ function tokenizeShell(text) {
       if (char === '"') {
         quote = void 0;
         i++;
+      } else if (char === "$" && text[i + 1] === "(") {
+        const inner = scanShell(text, i + 2, true);
+        items.push({ kind: "subshell", items: inner.items });
+        hadHeredoc ||= inner.hadHeredoc;
+        hasSeparator = true;
+        i = inner.nextIndex;
+        if (!inner.balanced) {
+          return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+        }
+        current += "$()";
       } else if (char === "\\" && i + 1 < text.length) {
         const next = text.charAt(i + 1);
         if (next === "\n") {
@@ -472,6 +579,7 @@ function tokenizeShell(text) {
         if (next !== "\n") {
           current += next;
           started = true;
+          quotedWord = true;
         }
         i += 2;
       } else {
@@ -484,6 +592,7 @@ function tokenizeShell(text) {
     if (char === "'" || char === '"') {
       quote = char;
       started = true;
+      quotedWord = true;
       i++;
       continue;
     }
@@ -491,12 +600,47 @@ function tokenizeShell(text) {
       while (i < text.length && text[i] !== "\n") i++;
       continue;
     }
+    if (char === "$" && text[i + 1] === "(") {
+      const inner = scanShell(text, i + 2, true);
+      items.push({ kind: "subshell", items: inner.items });
+      hadHeredoc ||= inner.hadHeredoc;
+      hasSeparator = true;
+      i = inner.nextIndex;
+      if (!inner.balanced) {
+        return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+      }
+      current += "$()";
+      started = true;
+      continue;
+    }
+    if (char === "(") {
+      finishSegment("break");
+      hasSeparator = true;
+      const inner = scanShell(text, i + 1, true);
+      items.push({ kind: "subshell", items: inner.items });
+      hadHeredoc ||= inner.hadHeredoc;
+      i = inner.nextIndex;
+      if (!inner.balanced) {
+        return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+      }
+      after = "seq";
+      continue;
+    }
+    if (char === ")") {
+      finishSegment("break");
+      hasSeparator = true;
+      if (stopOnCloseParen) {
+        return { items, nextIndex: i + 1, balanced: true, hadHeredoc, hasSeparator };
+      }
+      i++;
+      continue;
+    }
     if (char === "\n") {
-      finishSegment();
+      finishSegment("seq");
       hasSeparator = true;
       i++;
       if (expectHeredoc) {
-        return { segments, balanced: true, hadHeredoc: true, hasSeparator };
+        return { items, nextIndex: i, balanced: true, hadHeredoc: true, hasSeparator };
       }
       if (heredocs.length > 0) {
         i = skipHeredocs(text, i, heredocs);
@@ -510,8 +654,15 @@ function tokenizeShell(text) {
       continue;
     }
     if (char === "<" && text[i + 1] === "<") {
-      finishWord();
+      if (started && !quotedWord && DIGITS_ONLY.test(current)) {
+        current = "";
+        started = false;
+      } else {
+        finishWord();
+      }
+      hasSeparator = true;
       if (text[i + 2] === "<") {
+        expectRedirTarget = true;
         i += 3;
       } else if (text[i + 2] === "-") {
         expectHeredoc = { stripTabs: true };
@@ -524,19 +675,43 @@ function tokenizeShell(text) {
       }
       continue;
     }
-    if ((char === ">" || char === "<") && text[i + 1] === "&" || char === "&" && text[i + 1] === ">") {
-      finishWord();
-      i += 2;
+    if (char === ">" || char === "<" || char === "&" && text[i + 1] === ">") {
+      if (started && !quotedWord && DIGITS_ONLY.test(current)) {
+        current = "";
+        started = false;
+      } else {
+        finishWord();
+      }
+      hasSeparator = true;
+      expectRedirTarget = true;
+      if (char === "&" && text[i + 1] === ">" && text[i + 2] === ">") i += 3;
+      else if (char === ">" && (text[i + 1] === ">" || text[i + 1] === "&" || text[i + 1] === "|") || char === "<" && (text[i + 1] === "&" || text[i + 1] === ">") || char === "&" && text[i + 1] === ">") {
+        i += 2;
+      } else {
+        i += 1;
+      }
       continue;
     }
-    if (char === "&" && text[i + 1] === "&" || char === "|" && text[i + 1] === "|") {
-      finishSegment();
+    if (char === "&" && text[i + 1] === "&") {
+      finishSegment("seq");
       hasSeparator = true;
       i += 2;
       continue;
     }
-    if (char === ";" || char === "|" || char === "&" || char === "(" || char === ")") {
-      finishSegment();
+    if (char === "|" && text[i + 1] === "|") {
+      finishSegment("break");
+      hasSeparator = true;
+      i += 2;
+      continue;
+    }
+    if (char === ";") {
+      finishSegment("seq");
+      hasSeparator = true;
+      i++;
+      continue;
+    }
+    if (char === "|" || char === "&") {
+      finishSegment("break");
       hasSeparator = true;
       i++;
       continue;
@@ -545,11 +720,11 @@ function tokenizeShell(text) {
     started = true;
     i++;
   }
-  if (quote !== void 0) {
-    return { segments, balanced: false, hadHeredoc, hasSeparator };
+  if (quote !== void 0 || stopOnCloseParen) {
+    return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
   }
-  finishSegment();
-  return { segments, balanced: true, hadHeredoc, hasSeparator };
+  finishSegment("seq");
+  return { items, nextIndex: i, balanced: true, hadHeredoc, hasSeparator };
 }
 function resolveWord(word, home) {
   if (!word || word === "-" || /[$`*?]/.test(word)) return void 0;
@@ -559,7 +734,7 @@ function resolveWord(word, home) {
   if (word.startsWith("~")) return void 0;
   return word;
 }
-function cdTarget(words, start, home) {
+function cdTarget(words, start, home, isPushd) {
   let index = start;
   while (index < words.length) {
     const arg = words[index];
@@ -568,13 +743,15 @@ function cdTarget(words, start, home) {
       index++;
       break;
     }
-    if (CD_FLAGS.has(arg)) {
+    if (isPushd ? arg === "-n" : CD_FLAGS.has(arg)) {
       index++;
       continue;
     }
     break;
   }
-  return resolveWord(words[index], home);
+  const raw = words[index];
+  if (isPushd && raw !== void 0 && PUSHD_ROTATION.test(raw)) return void 0;
+  return resolveWord(raw, home);
 }
 function gitTarget(words, start, home) {
   let dir;
@@ -602,13 +779,23 @@ function gitTarget(words, start, home) {
     }
     const resolved = resolveWord(raw, home);
     if (resolved === void 0) return void 0;
-    dir = dir === void 0 || resolved.startsWith("/") ? resolved : `${dir.replace(/\/+$/, "")}/${resolved}`;
+    dir = dir === void 0 ? resolved : joinLexical(dir, resolved);
   }
   return dir;
 }
-function shellTargets(command, home = process.env.HOME) {
-  const targets = [];
-  for (const words of tokenizeShell(command).segments) {
+function joinLexical(base, target) {
+  if (path3.isAbsolute(target) || base === "") return target;
+  return path3.posix.join(base, target);
+}
+function collectTargets(items, home, initialCwd, targets) {
+  let cwd = initialCwd;
+  for (const item of items) {
+    if (item.kind === "subshell") {
+      collectTargets(item.items, home, cwd, targets);
+      continue;
+    }
+    if (item.after === "break") cwd = void 0;
+    const { words } = item;
     let cmdIndex = 0;
     while (cmdIndex < words.length) {
       const word = words[cmdIndex];
@@ -617,112 +804,48 @@ function shellTargets(command, home = process.env.HOME) {
     }
     const cmd = words[cmdIndex];
     if (cmd === "cd" || cmd === "pushd") {
-      const target = cdTarget(words, cmdIndex + 1, home);
-      if (target !== void 0) targets.push(target);
+      const target = cdTarget(words, cmdIndex + 1, home, cmd === "pushd");
+      if (target === void 0) {
+        cwd = void 0;
+      } else if (path3.isAbsolute(target)) {
+        cwd = target;
+        targets.push(target);
+      } else if (cwd !== void 0) {
+        cwd = joinLexical(cwd, target);
+        targets.push(cwd);
+      }
+    } else if (cmd === "popd") {
+      cwd = void 0;
     } else if (cmd === "git" || cmd?.endsWith("/git")) {
       const target = gitTarget(words, cmdIndex + 1, home);
-      if (target !== void 0) targets.push(target);
+      if (target === void 0) continue;
+      if (path3.isAbsolute(target)) {
+        targets.push(target);
+      } else if (cwd !== void 0) {
+        targets.push(joinLexical(cwd, target));
+      }
     }
   }
+}
+function shellTargets(command, home = process.env.HOME) {
+  const targets = [];
+  collectTargets(scanShell(command, 0, false).items, home, "", targets);
   return targets;
 }
 function patchTargets(patch) {
   const targets = [];
   for (const line of patch.split(/\r?\n/)) {
-    const match = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/.exec(line.trim());
+    const match = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/.exec(
+      line.trimEnd()
+    );
     if (match?.[1]) targets.push(match[1].trim());
   }
   return targets;
 }
 
-// server/checkout.ts
-import { realpathSync, statSync as statSync2 } from "node:fs";
-import path2 from "node:path";
-var DEFAULT_TTL_MS = 3e4;
-var DEFAULT_MAX_ENTRIES = 512;
-var CheckoutCache = class {
-  #ttlMs;
-  #maxEntries;
-  #now;
-  #entries = /* @__PURE__ */ new Map();
-  constructor(options = {}) {
-    this.#ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
-    this.#maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
-    this.#now = options.now ?? Date.now;
-  }
-  lookup(directory) {
-    const entry = this.#entries.get(directory);
-    if (entry === void 0) return void 0;
-    if (this.#now() >= entry.expiresAt) {
-      this.#entries.delete(directory);
-      return void 0;
-    }
-    this.#entries.delete(directory);
-    this.#entries.set(directory, entry);
-    return { value: entry.value };
-  }
-  remember(directory, value) {
-    this.#entries.delete(directory);
-    if (this.#entries.size >= this.#maxEntries) {
-      const oldest = this.#entries.keys().next().value;
-      if (oldest !== void 0) this.#entries.delete(oldest);
-    }
-    this.#entries.set(directory, { value, expiresAt: this.#now() + this.#ttlMs });
-  }
-};
-function cacheLookup(cache, directory) {
-  if (cache === void 0) return void 0;
-  if (cache instanceof CheckoutCache) return cache.lookup(directory);
-  return cache.has(directory) ? { value: cache.get(directory) } : void 0;
-}
-function cacheRemember(cache, directory, value) {
-  if (cache === void 0) return;
-  if (cache instanceof CheckoutCache) cache.remember(directory, value);
-  else cache.set(directory, value);
-}
-function checkoutOf(target, cache) {
-  let directory;
-  try {
-    const real = realpathSync(target);
-    directory = statSync2(real).isDirectory() ? real : path2.dirname(real);
-  } catch {
-    directory = nearestExisting(path2.resolve(target));
-    if (directory === "") return void 0;
-  }
-  const cached = cacheLookup(cache, directory);
-  if (cached !== void 0) return cached.value;
-  let current = directory;
-  for (; ; ) {
-    try {
-      statSync2(path2.join(current, ".git"));
-      cacheRemember(cache, directory, current);
-      return current;
-    } catch {
-      const parent = path2.dirname(current);
-      if (parent === current) {
-        cacheRemember(cache, directory, void 0);
-        return void 0;
-      }
-      current = parent;
-    }
-  }
-}
-function nearestExisting(start) {
-  let current = start;
-  for (; ; ) {
-    try {
-      const real = realpathSync(current);
-      return statSync2(real).isDirectory() ? real : path2.dirname(real);
-    } catch {
-      const parent = path2.dirname(current);
-      if (parent === current) return "";
-      current = parent;
-    }
-  }
-}
-function resolveAgainst(cwd, target) {
-  return path2.isAbsolute(target) ? target : path2.resolve(cwd, target);
-}
+// harness/core.ts
+import { existsSync as existsSync3 } from "node:fs";
+import path4 from "node:path";
 
 // server/world.ts
 import { existsSync as existsSync2 } from "node:fs";
@@ -831,19 +954,29 @@ function recordToolCall(call) {
       sessionId: call.sessionId
     };
     const here = call.cwd ? checkoutOf(call.cwd, call.cache) : void 0;
-    const checkouts = (paths) => {
+    const effectiveCwd = call.toolCwd && call.cwd ? resolveAgainst(call.cwd, call.toolCwd) : call.toolCwd ?? call.cwd;
+    const toolCheckout = effectiveCwd ? checkoutOf(effectiveCwd, call.cache) : void 0;
+    const checkouts = (paths, requireExisting) => {
       const found = /* @__PURE__ */ new Set();
       for (const target of paths) {
         if (!target) continue;
-        if (!call.cwd && !target.startsWith("/")) continue;
-        const resolved = call.cwd ? resolveAgainst(call.cwd, target) : target;
+        if (!effectiveCwd && !path4.isAbsolute(target)) continue;
+        const resolved = effectiveCwd ? resolveAgainst(effectiveCwd, target) : target;
+        if (requireExisting && !existsSync3(resolved)) continue;
         const checkout = checkoutOf(resolved, call.cache);
         if (checkout) found.add(checkout);
       }
       return found;
     };
-    const targets = checkouts(call.targets);
-    const elsewhere = [...targets, ...checkouts(call.reads ?? [])].some((c) => c !== here);
+    const writeTargets = checkouts(call.targets, false);
+    const moveTargets = new Set(
+      [...checkouts(call.shellTargets ?? [], true)].filter((checkout) => checkout !== here)
+    );
+    const targets = /* @__PURE__ */ new Set([...writeTargets, ...moveTargets]);
+    if (toolCheckout && toolCheckout !== here && targets.size === 0) {
+      targets.add(toolCheckout);
+    }
+    const elsewhere = toolCheckout !== void 0 && toolCheckout !== here || [...targets, ...checkouts(call.reads ?? [], false)].some((c) => c !== here);
     if (here && !elsewhere) writeSignal({ ...base, checkout: here, kind: "cwd" });
     for (const checkout of targets) writeSignal({ ...base, checkout, kind: "target" });
   } catch (error) {
@@ -915,23 +1048,25 @@ function str2(value) {
 // harness/opencode/peers.ts
 var FILE_TOOLS = /* @__PURE__ */ new Set(["edit", "write"]);
 var MAX_DEPTH = 16;
-function targetsOf(tool, input) {
+var MAX_PARENTS_CACHED = 1024;
+function toolPathsOf(tool, input) {
   if (tool === "patch") {
     const patch = typeof input === "string" ? input : isRecord2(input) ? str2(input.patchText) : void 0;
-    return patch ? patchTargets(patch) : [];
+    return { targets: patch ? patchTargets(patch) : [], shellTargets: [], toolCwd: void 0 };
   }
-  if (!isRecord2(input)) return [];
+  if (!isRecord2(input)) return { targets: [], shellTargets: [], toolCwd: void 0 };
   if (FILE_TOOLS.has(tool)) {
     const file = str2(input.path) ?? str2(input.filePath);
-    return file ? [file] : [];
+    return { targets: file ? [file] : [], shellTargets: [], toolCwd: void 0 };
   }
-  if (tool !== "shell") return [];
+  if (tool !== "shell") return { targets: [], shellTargets: [], toolCwd: void 0 };
   const workdir = str2(input.workdir);
   const command = str2(input.command);
-  const inner = (command ? shellTargets(command) : []).map(
-    (target) => workdir && !path3.isAbsolute(target) ? path3.join(workdir, target) : target
-  );
-  return workdir ? [workdir, ...inner] : inner;
+  return {
+    targets: [],
+    shellTargets: command ? shellTargets(command) : [],
+    toolCwd: workdir
+  };
 }
 function compactionEpoch(messages) {
   let epoch = "0";
@@ -953,10 +1088,10 @@ function agentOf(sessionId) {
 var OpenCodePeers = class {
   #session;
   #process;
-  /** A session's parent never changes, so the chain is looked up once per session. */
+  /** A session's parent never changes; bounded LRU for a long-running shared OpenCode server. */
   #parents = /* @__PURE__ */ new Map();
-  /** Checkout lookups by directory; the plugin lives as long as the OpenCode server. */
-  #checkouts = /* @__PURE__ */ new Map();
+  /** Short-TTL, bounded checkout lookups for the shared OpenCode server. */
+  #checkouts = new CheckoutCache();
   constructor(session, process2) {
     this.#session = session;
     this.#process = process2;
@@ -967,12 +1102,15 @@ var OpenCodePeers = class {
     const root = await this.#rootOf(session);
     const agentId = agentOf(root);
     if (!agentId) return;
+    const paths = toolPathsOf(event.tool, event.input);
     recordToolCall({
       agentId,
       instance: root === session.id ? MAIN_INSTANCE : session.id,
       harness: "opencode",
       cwd: session.location.directory,
-      targets: targetsOf(event.tool, event.input),
+      toolCwd: paths.toolCwd,
+      targets: paths.targets,
+      shellTargets: paths.shellTargets,
       reads: pathArgs(event.input),
       sessionId: root,
       process: this.#process,
@@ -985,7 +1123,7 @@ var OpenCodePeers = class {
    * goes to the model in the same step as the prompt.
    */
   async onPrompt(event) {
-    if (event.delivery === "queue" || event.metadata?.automation !== void 0) return;
+    if (event.delivery === "queue" || event.metadata?.automation) return;
     if (!isUserText(str2(event.prompt?.text) ?? "")) return;
     const session = await this.#session.get({ sessionID: event.sessionID });
     if (session.parentID !== void 0 || isRunning(session)) return;
@@ -1010,14 +1148,24 @@ var OpenCodePeers = class {
     }
     prepared.commit();
   }
+  #rememberParent(sessionId, parentId) {
+    this.#parents.delete(sessionId);
+    if (this.#parents.size >= MAX_PARENTS_CACHED) {
+      const oldest = this.#parents.keys().next().value;
+      if (oldest !== void 0) this.#parents.delete(oldest);
+    }
+    this.#parents.set(sessionId, parentId);
+  }
   async #rootOf(session) {
-    this.#parents.set(session.id, session.parentID ?? null);
+    this.#rememberParent(session.id, session.parentID ?? null);
     let current = session.id;
     for (let depth = 0; depth < MAX_DEPTH; depth++) {
       let parent = this.#parents.get(current);
       if (parent === void 0) {
         parent = (await this.#session.get({ sessionID: current })).parentID ?? null;
-        this.#parents.set(current, parent);
+        this.#rememberParent(current, parent);
+      } else {
+        this.#rememberParent(current, parent);
       }
       if (parent === null) return current;
       current = parent;

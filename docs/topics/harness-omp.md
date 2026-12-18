@@ -10,7 +10,7 @@ paths:
 
 `dist/omp-extension.mjs` (`harness/omp/extension.ts`, declared in `package.json` `omp.extensions`) is an in-process omp extension: a default export that receives omp's `ExtensionAPI`. It registers nothing without `PASEO_AGENT_ID`, which Paseo 0.20.3 sets in the environment of the omp process it runs per agent. `harness/omp/omp.ts` declares the slice of omp's API it uses, so the bundle has no omp dependency.
 
-omp imports the module once and rebinds it to every subagent session. The extension keeps no per-session state: each event's `ctx` names its session and agent. Only checkout lookups are cached, for the life of the process.
+omp imports the module once and rebinds it to every subagent session. The extension keeps no per-session state: each event's `ctx` names its session and agent. Checkout lookups use a bounded, short-TTL (30 s) cache, and both event handlers catch errors so malformed events never fail omp.
 
 | Event | Effect |
 |---|---|
@@ -20,7 +20,7 @@ omp imports the module once and rebinds it to every subagent session. The extens
 Targets:
 
 - `edit` and `write`: `input.path`; a hashline `edit` of several files has `input.paths` instead (omp derives both from the patch headers before emitting the event). Paths with a URL scheme (`local://`, `skill://`) are skipped.
-- `bash`: omp's bash has no directory argument. It hoists a leading `cd <dir> &&` (or `cd <dir>;` onto an existing directory) into the directory it runs in and reports that as `details.cwd`. The integration takes `details.cwd` plus `shellTargets` of `input.command`.
+- `bash`: omp's bash has no directory argument. It hoists a leading `cd <dir> &&` (or `cd <dir>;` onto an existing directory) into the directory it runs in and reports that as `details.cwd` while leaving `input.command` intact. The integration passes `details.cwd` as `toolCwd` and resolves `shellTargets` of `input.command` against `ctx.cwd`, so a hoisted `cd` staying inside the session's checkout records only `cwd`.
 
 ## How omp delivers the note (omp 19.4.9 source)
 
@@ -49,5 +49,5 @@ Method: `omp -p --no-extensions -e dist/omp-extension.mjs --session-dir <tmp> --
 - **Advisors:** an advisor's tool calls arrive with `kind: "sub"` and id `advisor`, so they record under instance `advisor`.
 - **Extension prompts:** a prompt another extension sends into the main session with `sendUserMessage` counts as user-sent.
 - **Unrecorded writes:** `ast_edit`, files written from eval cells without a tool call, and bash commands that write elsewhere without `cd` or `git -C` leave no `target` signal.
-- **Checkout cache:** a directory that becomes a checkout (`git init`) after its first lookup keeps its old answer until omp restarts.
+- **Checkout cache:** checkout lookups are cached for 30 s (`CheckoutCache`), so a newly initialized checkout (`git init`) takes up to 30 s to be noticed.
 - The interactive TUI and RPC mode were not run.

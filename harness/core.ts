@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { checkoutOf, type PathCheckoutCache, resolveAgainst } from "../server/checkout.ts";
 import type { ProcessRef } from "../server/proc.ts";
 import { readAnnounced, writeAnnounced, writeSignal } from "../server/registry.ts";
@@ -13,8 +15,20 @@ export interface ToolCall {
   readonly harness: string;
   /** The directory the instance runs in, if the harness reports one. */
   readonly cwd: string | undefined;
-  /** Paths the call wrote, or a directory a command explicitly ran in; relative ones resolve against `cwd`. */
+  /**
+   * The directory this tool call ran in, when distinct from `cwd` (e.g. OpenCode
+   * `shell` `workdir`, Codex `PostToolUse` `input.cwd`, omp `bash` `details.cwd`,
+   * Antigravity `run_workflow` `Cwd`). Relative paths resolve against it.
+   */
+  readonly toolCwd?: string | undefined;
+  /** Paths the call wrote (Edit/Write/apply_patch); relative ones resolve against `toolCwd ?? cwd`. */
   readonly targets: readonly string[];
+  /**
+   * Directories a shell command explicitly entered (`cd`/`pushd`/`git -C`);
+   * relative ones resolve against `toolCwd ?? cwd`. Nonexistent targets are
+   * skipped, and targets in `cwd`'s own checkout do not become `target` signals.
+   */
+  readonly shellTargets?: readonly string[];
   /**
    * Other paths the call named, such as a file it read. They do not put the
    * instance anywhere, but one in another checkout means the call did not work
@@ -40,21 +54,40 @@ export function recordToolCall(call: ToolCall): void {
       sessionId: call.sessionId,
     };
     const here = call.cwd ? checkoutOf(call.cwd, call.cache) : undefined;
-    const checkouts = (paths: readonly string[]) => {
+    const effectiveCwd =
+      call.toolCwd && call.cwd
+        ? resolveAgainst(call.cwd, call.toolCwd)
+        : (call.toolCwd ?? call.cwd);
+    const toolCheckout = effectiveCwd ? checkoutOf(effectiveCwd, call.cache) : undefined;
+
+    const checkouts = (paths: readonly string[], requireExisting: boolean) => {
       const found = new Set<string>();
       for (const target of paths) {
         if (!target) continue;
-        if (!call.cwd && !target.startsWith("/")) continue;
-        const resolved = call.cwd ? resolveAgainst(call.cwd, target) : target;
+        if (!effectiveCwd && !path.isAbsolute(target)) continue;
+        const resolved = effectiveCwd ? resolveAgainst(effectiveCwd, target) : target;
+        if (requireExisting && !existsSync(resolved)) continue;
         const checkout = checkoutOf(resolved, call.cache);
         if (checkout) found.add(checkout);
       }
       return found;
     };
-    const targets = checkouts(call.targets);
-    // A call aimed at another checkout (`cd ../wt && make`, an edit or read there) did not
-    // work where it started.
-    const elsewhere = [...targets, ...checkouts(call.reads ?? [])].some((c) => c !== here);
+
+    const writeTargets = checkouts(call.targets, false);
+    const moveTargets = new Set<string>(
+      [...checkouts(call.shellTargets ?? [], true)].filter((checkout) => checkout !== here),
+    );
+    const targets = new Set<string>([...writeTargets, ...moveTargets]);
+    // A `toolCwd` in another checkout counts as a target unless the call explicitly targeted elsewhere.
+    if (toolCheckout && toolCheckout !== here && targets.size === 0) {
+      targets.add(toolCheckout);
+    }
+
+    // A call aimed at another checkout (`cd ../wt && make`, a `workdir`, edit or read there)
+    // did not work where it started.
+    const elsewhere =
+      (toolCheckout !== undefined && toolCheckout !== here) ||
+      [...targets, ...checkouts(call.reads ?? [], false)].some((c) => c !== here);
     if (here && !elsewhere) writeSignal({ ...base, checkout: here, kind: "cwd" });
     for (const checkout of targets) writeSignal({ ...base, checkout, kind: "target" });
   } catch (error) {

@@ -1,3 +1,5 @@
+import path from "node:path";
+
 const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const COMMAND_PREFIXES = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "{"]);
 
@@ -12,14 +14,23 @@ const GIT_ARG_FLAGS = new Set([
 ]);
 
 const CD_FLAGS = new Set(["-L", "-P", "-e", "-@"]);
+const PUSHD_ROTATION = /^[+-]\d+$/;
+const DIGITS_ONLY = /^\d+$/;
 
 interface Heredoc {
   readonly delimiter: string;
   readonly stripTabs: boolean;
 }
 
-interface TokenizedShell {
-  readonly segments: string[][];
+type SegmentAfter = "start" | "seq" | "break";
+
+type ShellItem =
+  | { readonly kind: "cmd"; readonly words: string[]; readonly after: SegmentAfter }
+  | { readonly kind: "subshell"; readonly items: ShellItem[] };
+
+interface ScanResult {
+  readonly items: ShellItem[];
+  readonly nextIndex: number;
   readonly balanced: boolean;
   readonly hadHeredoc: boolean;
   readonly hasSeparator: boolean;
@@ -42,18 +53,21 @@ function skipHeredocs(text: string, start: number, heredocs: readonly Heredoc[])
 }
 
 /**
- * Splits a POSIX shell command string into command segments of unquoted words,
- * honoring single quotes, double quotes, backslash escapes, comments, and
- * heredoc bodies.
+ * Scans a POSIX shell fragment into command segments and nested subshells/command
+ * substitutions, honoring single quotes, double quotes (including nested `$(...)`),
+ * backslash escapes, comments, redirections, and heredoc bodies.
  */
-function tokenizeShell(text: string): TokenizedShell {
-  const segments: string[][] = [];
+function scanShell(text: string, start: number, stopOnCloseParen: boolean): ScanResult {
+  const items: ShellItem[] = [];
   let words: string[] = [];
   let current = "";
   let started = false;
+  let quotedWord = false;
   let quote: "'" | '"' | undefined;
+  let after: SegmentAfter = "start";
   const heredocs: Heredoc[] = [];
   let expectHeredoc: { stripTabs: boolean } | undefined;
+  let expectRedirTarget = false;
   let hadHeredoc = false;
   let hasSeparator = false;
 
@@ -62,22 +76,27 @@ function tokenizeShell(text: string): TokenizedShell {
     if (expectHeredoc) {
       heredocs.push({ delimiter: current, stripTabs: expectHeredoc.stripTabs });
       expectHeredoc = undefined;
+    } else if (expectRedirTarget) {
+      expectRedirTarget = false;
     } else {
       words.push(current);
     }
     current = "";
     started = false;
+    quotedWord = false;
   };
 
-  const finishSegment = () => {
+  const finishSegment = (nextAfter: SegmentAfter) => {
     finishWord();
+    expectRedirTarget = false;
     if (words.length > 0) {
-      segments.push(words);
+      items.push({ kind: "cmd", words, after });
       words = [];
     }
+    after = nextAfter;
   };
 
-  let i = 0;
+  let i = start;
   while (i < text.length) {
     const char = text.charAt(i);
     if (quote === "'") {
@@ -90,6 +109,17 @@ function tokenizeShell(text: string): TokenizedShell {
       if (char === '"') {
         quote = undefined;
         i++;
+      } else if (char === "$" && text[i + 1] === "(") {
+        // Parse `$(...)` with its own quoting and heredoc state so inner quotes never flip outer parity.
+        const inner = scanShell(text, i + 2, true);
+        items.push({ kind: "subshell", items: inner.items });
+        hadHeredoc ||= inner.hadHeredoc;
+        hasSeparator = true;
+        i = inner.nextIndex;
+        if (!inner.balanced) {
+          return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+        }
+        current += "$()";
       } else if (char === "\\" && i + 1 < text.length) {
         const next = text.charAt(i + 1);
         if (next === "\n") {
@@ -115,6 +145,7 @@ function tokenizeShell(text: string): TokenizedShell {
         if (next !== "\n") {
           current += next;
           started = true;
+          quotedWord = true;
         }
         i += 2;
       } else {
@@ -127,6 +158,7 @@ function tokenizeShell(text: string): TokenizedShell {
     if (char === "'" || char === '"') {
       quote = char;
       started = true;
+      quotedWord = true;
       i++;
       continue;
     }
@@ -134,13 +166,48 @@ function tokenizeShell(text: string): TokenizedShell {
       while (i < text.length && text[i] !== "\n") i++;
       continue;
     }
+    if (char === "$" && text[i + 1] === "(") {
+      const inner = scanShell(text, i + 2, true);
+      items.push({ kind: "subshell", items: inner.items });
+      hadHeredoc ||= inner.hadHeredoc;
+      hasSeparator = true;
+      i = inner.nextIndex;
+      if (!inner.balanced) {
+        return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+      }
+      current += "$()";
+      started = true;
+      continue;
+    }
+    if (char === "(") {
+      finishSegment("break");
+      hasSeparator = true;
+      const inner = scanShell(text, i + 1, true);
+      items.push({ kind: "subshell", items: inner.items });
+      hadHeredoc ||= inner.hadHeredoc;
+      i = inner.nextIndex;
+      if (!inner.balanced) {
+        return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+      }
+      after = "seq";
+      continue;
+    }
+    if (char === ")") {
+      finishSegment("break");
+      hasSeparator = true;
+      if (stopOnCloseParen) {
+        return { items, nextIndex: i + 1, balanced: true, hadHeredoc, hasSeparator };
+      }
+      i++;
+      continue;
+    }
     if (char === "\n") {
-      finishSegment();
+      finishSegment("seq");
       hasSeparator = true;
       i++;
       if (expectHeredoc) {
         // Malformed heredoc without a delimiter: stop before misreading following lines as commands.
-        return { segments, balanced: true, hadHeredoc: true, hasSeparator };
+        return { items, nextIndex: i, balanced: true, hadHeredoc: true, hasSeparator };
       }
       if (heredocs.length > 0) {
         i = skipHeredocs(text, i, heredocs);
@@ -154,9 +221,16 @@ function tokenizeShell(text: string): TokenizedShell {
       continue;
     }
     if (char === "<" && text[i + 1] === "<") {
-      finishWord();
+      if (started && !quotedWord && DIGITS_ONLY.test(current)) {
+        current = "";
+        started = false;
+      } else {
+        finishWord();
+      }
+      hasSeparator = true;
       if (text[i + 2] === "<") {
         // Here-string (`<<<`), not a heredoc.
+        expectRedirTarget = true;
         i += 3;
       } else if (text[i + 2] === "-") {
         expectHeredoc = { stripTabs: true };
@@ -169,23 +243,48 @@ function tokenizeShell(text: string): TokenizedShell {
       }
       continue;
     }
-    // Redirection operators containing `&` (`>&`, `<&`, `&>`) do not start a new command segment.
-    if (
-      ((char === ">" || char === "<") && text[i + 1] === "&") ||
-      (char === "&" && text[i + 1] === ">")
-    ) {
-      finishWord();
-      i += 2;
+    // Redirection operators (`>`, `>>`, `<`, `<>`, `>|`, `>&`, `<&`, `&>`, `&>>`) do not start a new segment.
+    if (char === ">" || char === "<" || (char === "&" && text[i + 1] === ">")) {
+      if (started && !quotedWord && DIGITS_ONLY.test(current)) {
+        current = "";
+        started = false;
+      } else {
+        finishWord();
+      }
+      hasSeparator = true;
+      expectRedirTarget = true;
+      if (char === "&" && text[i + 1] === ">" && text[i + 2] === ">") i += 3;
+      else if (
+        (char === ">" && (text[i + 1] === ">" || text[i + 1] === "&" || text[i + 1] === "|")) ||
+        (char === "<" && (text[i + 1] === "&" || text[i + 1] === ">")) ||
+        (char === "&" && text[i + 1] === ">")
+      ) {
+        i += 2;
+      } else {
+        i += 1;
+      }
       continue;
     }
-    if ((char === "&" && text[i + 1] === "&") || (char === "|" && text[i + 1] === "|")) {
-      finishSegment();
+    if (char === "&" && text[i + 1] === "&") {
+      finishSegment("seq");
       hasSeparator = true;
       i += 2;
       continue;
     }
-    if (char === ";" || char === "|" || char === "&" || char === "(" || char === ")") {
-      finishSegment();
+    if (char === "|" && text[i + 1] === "|") {
+      finishSegment("break");
+      hasSeparator = true;
+      i += 2;
+      continue;
+    }
+    if (char === ";") {
+      finishSegment("seq");
+      hasSeparator = true;
+      i++;
+      continue;
+    }
+    if (char === "|" || char === "&") {
+      finishSegment("break");
       hasSeparator = true;
       i++;
       continue;
@@ -195,22 +294,23 @@ function tokenizeShell(text: string): TokenizedShell {
     i++;
   }
 
-  if (quote !== undefined) {
-    return { segments, balanced: false, hadHeredoc, hasSeparator };
+  if (quote !== undefined || stopOnCloseParen) {
+    return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
   }
-  finishSegment();
-  return { segments, balanced: true, hadHeredoc, hasSeparator };
+  finishSegment("seq");
+  return { items, nextIndex: i, balanced: true, hadHeredoc, hasSeparator };
 }
 
 /**
  * Parses a single simple shell command into its unquoted words, or undefined
- * when the string is empty, has unbalanced quotes, or uses shell operators or
- * heredocs.
+ * when the string is empty, has unbalanced quotes, or uses shell operators,
+ * redirections, or heredocs.
  */
 export function singleCommandWords(command: string): string[] | undefined {
-  const { segments, balanced, hadHeredoc, hasSeparator } = tokenizeShell(command);
-  if (!balanced || hadHeredoc || hasSeparator || segments.length !== 1) return undefined;
-  return segments[0];
+  const { items, balanced, hadHeredoc, hasSeparator } = scanShell(command, 0, false);
+  if (!balanced || hadHeredoc || hasSeparator || items.length !== 1) return undefined;
+  const only = items[0];
+  return only?.kind === "cmd" ? only.words : undefined;
 }
 
 function resolveWord(word: string | undefined, home: string | undefined): string | undefined {
@@ -226,6 +326,7 @@ function cdTarget(
   words: readonly string[],
   start: number,
   home: string | undefined,
+  isPushd: boolean,
 ): string | undefined {
   let index = start;
   while (index < words.length) {
@@ -235,13 +336,15 @@ function cdTarget(
       index++;
       break;
     }
-    if (CD_FLAGS.has(arg)) {
+    if (isPushd ? arg === "-n" : CD_FLAGS.has(arg)) {
       index++;
       continue;
     }
     break;
   }
-  return resolveWord(words[index], home);
+  const raw = words[index];
+  if (isPushd && raw !== undefined && PUSHD_ROTATION.test(raw)) return undefined;
+  return resolveWord(raw, home);
 }
 
 function gitTarget(
@@ -274,25 +377,32 @@ function gitTarget(
     }
     const resolved = resolveWord(raw, home);
     if (resolved === undefined) return undefined;
-    dir =
-      dir === undefined || resolved.startsWith("/")
-        ? resolved
-        : `${dir.replace(/\/+$/, "")}/${resolved}`;
+    dir = dir === undefined ? resolved : joinLexical(dir, resolved);
   }
   return dir;
 }
 
-/**
- * The directories a shell command explicitly works in: the argument of a
- * `cd`/`pushd` or `git -C` in command position of any segment. Harnesses may
- * reset the shell's directory between calls (Claude Code does outside its
- * project), so `cd ../wt && make` is the only trace of working elsewhere.
- * Variables, `~user` and command substitutions are not expanded; such
- * arguments are skipped.
- */
-export function shellTargets(command: string, home = process.env.HOME): string[] {
-  const targets: string[] = [];
-  for (const words of tokenizeShell(command).segments) {
+/** Combines a tracked working directory (`""` = starting dir) with a target path. */
+function joinLexical(base: string, target: string): string {
+  if (path.isAbsolute(target) || base === "") return target;
+  return path.posix.join(base, target);
+}
+
+function collectTargets(
+  items: readonly ShellItem[],
+  home: string | undefined,
+  initialCwd: string | undefined,
+  targets: string[],
+): void {
+  // `""` means still at the command's starting directory; `undefined` means lost after an unknown move.
+  let cwd: string | undefined = initialCwd;
+  for (const item of items) {
+    if (item.kind === "subshell") {
+      collectTargets(item.items, home, cwd, targets);
+      continue;
+    }
+    if (item.after === "break") cwd = undefined;
+    const { words } = item;
     let cmdIndex = 0;
     while (cmdIndex < words.length) {
       const word = words[cmdIndex];
@@ -301,21 +411,52 @@ export function shellTargets(command: string, home = process.env.HOME): string[]
     }
     const cmd = words[cmdIndex];
     if (cmd === "cd" || cmd === "pushd") {
-      const target = cdTarget(words, cmdIndex + 1, home);
-      if (target !== undefined) targets.push(target);
+      const target = cdTarget(words, cmdIndex + 1, home, cmd === "pushd");
+      if (target === undefined) {
+        cwd = undefined;
+      } else if (path.isAbsolute(target)) {
+        cwd = target;
+        targets.push(target);
+      } else if (cwd !== undefined) {
+        cwd = joinLexical(cwd, target);
+        targets.push(cwd);
+      }
+    } else if (cmd === "popd") {
+      cwd = undefined;
     } else if (cmd === "git" || cmd?.endsWith("/git")) {
       const target = gitTarget(words, cmdIndex + 1, home);
-      if (target !== undefined) targets.push(target);
+      if (target === undefined) continue;
+      if (path.isAbsolute(target)) {
+        targets.push(target);
+      } else if (cwd !== undefined) {
+        targets.push(joinLexical(cwd, target));
+      }
     }
   }
+}
+
+/**
+ * The directories a shell command explicitly works in: the argument of a
+ * `cd`/`pushd` or `git -C` in command position of any segment, chaining
+ * sequential relative directory changes while isolating subshells. Harnesses
+ * may reset the shell's directory between calls (Claude Code does outside its
+ * project), so `cd ../wt && make` is the only trace of working elsewhere.
+ * Variables, `~user` and command substitutions are not expanded; such
+ * arguments are skipped.
+ */
+export function shellTargets(command: string, home = process.env.HOME): string[] {
+  const targets: string[] = [];
+  collectTargets(scanShell(command, 0, false).items, home, "", targets);
   return targets;
 }
 
-/** Files an `apply_patch`-style patch adds, updates, deletes or moves to. */
+/** Files an `apply_patch`-style patch adds, updates, deletes or moves to (column-0 headers only). */
 export function patchTargets(patch: string): string[] {
   const targets: string[] = [];
   for (const line of patch.split(/\r?\n/)) {
-    const match = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/.exec(line.trim());
+    const match = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/.exec(
+      line.trimEnd(),
+    );
     if (match?.[1]) targets.push(match[1].trim());
   }
   return targets;

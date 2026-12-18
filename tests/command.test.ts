@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { patchTargets, shellTargets } from "../harness/command.ts";
+import { patchTargets, shellTargets, singleCommandWords } from "../harness/command.ts";
 import { isUserText, pathArgs } from "../harness/core.ts";
 
 describe("shellTargets", () => {
@@ -19,16 +19,38 @@ describe("shellTargets", () => {
     ]);
     expect(shellTargets("{ cd ../wt && make; }")).toEqual(["../wt"]);
     expect(shellTargets("! git -C /other status")).toEqual(["/other"]);
+    expect(shellTargets("cd ../wt && cd sub && make")).toEqual(["../wt", "../wt/sub"]);
+    expect(shellTargets("cd .. && cd wt && git -C nested status")).toEqual([
+      "..",
+      "../wt",
+      "../wt/nested",
+    ]);
+    expect(shellTargets("cd ../wt>/dev/null && make")).toEqual(["../wt"]);
+    expect(shellTargets("2>/dev/null cd ../wt && make")).toEqual(["../wt"]);
+    expect(shellTargets("pushd -n ../wt && make")).toEqual(["../wt"]);
+    expect(shellTargets("(cd ../wt && make) && cd sub")).toEqual(["../wt", "sub"]);
   });
 
   it("skips what it cannot resolve or what is not a command", () => {
     expect(shellTargets("cd $WT && make")).toEqual([]);
+    expect(shellTargets("cd $WT && cd sub && make")).toEqual([]);
     expect(shellTargets("cd - && echo 'unbalanced")).toEqual([]);
+    expect(shellTargets("pushd +1 && make")).toEqual([]);
     expect(shellTargets("echo cd /x")).toEqual([]);
     expect(shellTargets("printf '%s\\n' git -C /other")).toEqual([]);
     expect(shellTargets("echo git -C /other")).toEqual([]);
     expect(shellTargets("git commit -m 'git -C /other'")).toEqual([]);
     expect(shellTargets("cd ~other")).toEqual([]);
+    expect(
+      shellTargets('git commit -m "$(cat <<\'EOF\'\nRun "make && cd ../wt && ls"\nEOF\n)"'),
+    ).toEqual([]);
+  });
+
+  it("rejects redirections and here-strings in singleCommandWords", () => {
+    expect(singleCommandWords("node '/a/b.mjs'")).toEqual(["node", "/a/b.mjs"]);
+    expect(singleCommandWords("node /a/b.mjs > /tmp/out")).toBeUndefined();
+    expect(singleCommandWords("node /a/b.mjs <<< hi")).toBeUndefined();
+    expect(singleCommandWords("node /a/b.mjs 2>&1")).toBeUndefined();
   });
 });
 
@@ -38,9 +60,9 @@ describe("heredocs and patches", () => {
     expect(shellTargets("cat <<'EOF'\ncd /fake\nEOF\ncd /real")).toEqual(["/real"]);
   });
 
-  it("finds patch file headers", () => {
+  it("finds column-0 patch file headers and ignores hunk context lines", () => {
     const patch =
-      "*** Begin Patch\r\n*** Update File: a.txt\n*** Move to: b.txt\n *** Add File: c.txt\n";
+      "*** Begin Patch\r\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n *** Add File: context-line.txt\n*** Delete File: c.txt\n";
     expect(patchTargets(patch)).toEqual(["a.txt", "b.txt", "c.txt"]);
   });
 });

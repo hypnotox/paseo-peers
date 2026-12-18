@@ -1,8 +1,8 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PluginContext } from "../harness/opencode/opencode.ts";
-import { compactionEpoch, targetsOf } from "../harness/opencode/peers.ts";
-import { readAnnounced, readSignals, writeSignal } from "../server/registry.ts";
+import { compactionEpoch, toolPathsOf } from "../harness/opencode/peers.ts";
+import { readAnnounced, readSignals, writeOverride, writeSignal } from "../server/registry.ts";
 import {
   agent,
   type FakeOpenCode,
@@ -13,13 +13,23 @@ import {
   session,
 } from "./fixtures/opencode-context.ts";
 
-describe("targetsOf", () => {
+describe("toolPathsOf", () => {
   it("takes the file of edit and write calls", () => {
-    expect(targetsOf("edit", { path: "src/a.ts", oldString: "a", newString: "b" })).toEqual([
-      "src/a.ts",
-    ]);
-    expect(targetsOf("write", { path: "/abs/b.ts", content: "" })).toEqual(["/abs/b.ts"]);
-    expect(targetsOf("write", { filePath: "c.ts", content: "" })).toEqual(["c.ts"]);
+    expect(toolPathsOf("edit", { path: "src/a.ts", oldString: "a", newString: "b" })).toEqual({
+      targets: ["src/a.ts"],
+      shellTargets: [],
+      toolCwd: undefined,
+    });
+    expect(toolPathsOf("write", { path: "/abs/b.ts", content: "" })).toEqual({
+      targets: ["/abs/b.ts"],
+      shellTargets: [],
+      toolCwd: undefined,
+    });
+    expect(toolPathsOf("write", { filePath: "c.ts", content: "" })).toEqual({
+      targets: ["c.ts"],
+      shellTargets: [],
+      toolCwd: undefined,
+    });
   });
 
   it("takes every file header of a patch, structured or freeform", () => {
@@ -36,24 +46,57 @@ describe("targetsOf", () => {
       "*** End Patch",
     ].join("\n");
     const files = ["new.txt", "src/a.ts", "../wt/a.ts", "old.txt"];
-    expect(targetsOf("patch", { patchText: patch })).toEqual(files);
-    expect(targetsOf("patch", patch)).toEqual(files);
+    expect(toolPathsOf("patch", { patchText: patch })).toEqual({
+      targets: files,
+      shellTargets: [],
+      toolCwd: undefined,
+    });
+    expect(toolPathsOf("patch", patch)).toEqual({
+      targets: files,
+      shellTargets: [],
+      toolCwd: undefined,
+    });
   });
 
-  it("takes a shell call's workdir and the directories its command enters from there", () => {
-    expect(targetsOf("shell", { command: "ls", workdir: "sub" })).toEqual(["sub"]);
-    expect(targetsOf("shell", { command: "cd ../wt && make", workdir: "/r/sub" })).toEqual([
-      "/r/sub",
-      "/r/wt",
-    ]);
-    expect(targetsOf("shell", { command: "git -C /other status" })).toEqual(["/other"]);
-    expect(targetsOf("shell", { command: "ls" })).toEqual([]);
+  it("separates a shell call's workdir from the directories its command enters", () => {
+    expect(toolPathsOf("shell", { command: "ls", workdir: "sub" })).toEqual({
+      targets: [],
+      shellTargets: [],
+      toolCwd: "sub",
+    });
+    expect(toolPathsOf("shell", { command: "cd ../wt && make", workdir: "/r/sub" })).toEqual({
+      targets: [],
+      shellTargets: ["../wt"],
+      toolCwd: "/r/sub",
+    });
+    expect(toolPathsOf("shell", { command: "git -C /other status" })).toEqual({
+      targets: [],
+      shellTargets: ["/other"],
+      toolCwd: undefined,
+    });
+    expect(toolPathsOf("shell", { command: "ls" })).toEqual({
+      targets: [],
+      shellTargets: [],
+      toolCwd: undefined,
+    });
   });
 
   it("ignores reading tools and malformed input", () => {
-    expect(targetsOf("read", { path: "a.ts" })).toEqual([]);
-    expect(targetsOf("edit", "a.ts")).toEqual([]);
-    expect(targetsOf("shell", null)).toEqual([]);
+    expect(toolPathsOf("read", { path: "a.ts" })).toEqual({
+      targets: [],
+      shellTargets: [],
+      toolCwd: undefined,
+    });
+    expect(toolPathsOf("edit", "a.ts")).toEqual({
+      targets: [],
+      shellTargets: [],
+      toolCwd: undefined,
+    });
+    expect(toolPathsOf("shell", null)).toEqual({
+      targets: [],
+      shellTargets: [],
+      toolCwd: undefined,
+    });
   });
 });
 
@@ -141,11 +184,17 @@ describe.each(entries)("OpenCode plugin (%s)", (_name, load) => {
       );
     });
 
-    it("record the directory a shell command entered", async () => {
-      await call("ses_root", "shell", { command: "cd ../repo-wt && make" });
-      expect(readSignals()).toContainEqual(
+    it("record the directory a shell command entered without tagging the root checkout", async () => {
+      await call("ses_root", "shell", { workdir: box.repo, command: "cd ../repo-wt && make" });
+      expect(readSignals()).toEqual([
         expect.objectContaining({ checkout: box.worktree, kind: "target" }),
-      );
+      ]);
+    });
+
+    it("treat a same-checkout shell workdir as cwd only, preserving set_checkout", async () => {
+      writeOverride("agent-a", { checkout: box.worktree, setAt: Date.now() - 5000 });
+      await call("ses_root", "shell", { workdir: "src", command: "ls" });
+      expect(readSignals()).toEqual([expect.objectContaining({ checkout: box.repo, kind: "cwd" })]);
     });
 
     it("record subagents under their own session id", async () => {
@@ -245,6 +294,12 @@ describe.each(entries)("OpenCode plugin (%s)", (_name, load) => {
       expect(oc.synthetic).toHaveLength(1);
       expect(oc.synthetic[0]?.text).toContain('"Agent agent-b"');
       expect(notified()).toBe(true);
+    });
+
+    it("does not skip prompts with metadata.automation set to false", async () => {
+      peerActive();
+      await userPrompt("ses_root", "real prompt", { metadata: { automation: false } });
+      expect(oc.synthetic).toHaveLength(1);
     });
 
     it("never fail the prompt when OpenCode cannot answer", async () => {

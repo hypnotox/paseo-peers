@@ -2,7 +2,6 @@
 // Events: PostToolUse (signals), UserPromptSubmit (note). See docs/topics/harness-codex.md
 // for the payload facts this relies on.
 
-import path from "node:path";
 import { harnessProcess } from "../../server/proc.ts";
 import { MAIN_INSTANCE } from "../../shared/model.ts";
 import { patchTargets, shellTargets } from "../command.ts";
@@ -14,13 +13,15 @@ import { compactionEpoch } from "./rollout.ts";
 const SHELL_TOOL = "Bash";
 const PATCH_TOOL = "apply_patch";
 
-/** Paths a tool call wrote or ran a command in, relative ones still relative to `toolCwd`. */
-function toolTargets(toolName: string | undefined, toolInput: unknown): string[] {
+function toolPathsOf(
+  toolName: string | undefined,
+  toolInput: unknown,
+): { targets: string[]; shellTargets: string[] } {
   const command = isRecord(toolInput) ? str(toolInput.command) : undefined;
-  if (!command) return [];
-  if (toolName === PATCH_TOOL) return patchTargets(command);
-  if (toolName === SHELL_TOOL) return shellTargets(command);
-  return [];
+  if (!command) return { targets: [], shellTargets: [] };
+  if (toolName === PATCH_TOOL) return { targets: patchTargets(command), shellTargets: [] };
+  if (toolName === SHELL_TOOL) return { targets: [], shellTargets: shellTargets(command) };
+  return { targets: [], shellTargets: [] };
 }
 
 export interface HookContext {
@@ -41,18 +42,15 @@ export function handle(input: unknown, context: HookContext): Record<string, unk
   const subagent = str(input.agent_id);
 
   if (event === "PostToolUse") {
-    const toolCwd = str(input.cwd) ?? sessionCwd;
-    const targets = toolTargets(str(input.tool_name), input.tool_input).map((target) =>
-      path.resolve(toolCwd, target),
-    );
-    // A tool cwd other than the session's is a command's explicit `workdir`.
-    if (path.resolve(toolCwd) !== path.resolve(sessionCwd)) targets.push(toolCwd);
+    const paths = toolPathsOf(str(input.tool_name), input.tool_input);
     recordToolCall({
       agentId,
       instance: subagent ?? MAIN_INSTANCE,
       harness: "codex",
       cwd: sessionCwd,
-      targets,
+      toolCwd: str(input.cwd),
+      targets: paths.targets,
+      shellTargets: paths.shellTargets,
       reads: pathArgs(input.tool_input),
       sessionId,
       process: harnessProcess(agentId) ?? null,

@@ -2,7 +2,7 @@
 // All OpenCode agents of a Paseo daemon share one `opencode serve`, so the plugin cannot read `PASEO_AGENT_ID`;
 // it finds the agent whose snapshot `sessionId` is the calling session's root session, as Paseo's own bridge does.
 
-import path from "node:path";
+import { CheckoutCache } from "../../server/checkout.ts";
 import { isAlive, type ProcessRef } from "../../server/proc.ts";
 import { readSnapshot } from "../../server/registry.ts";
 import { MAIN_INSTANCE } from "../../shared/model.ts";
@@ -15,28 +15,36 @@ import type { ExecuteAfter, PluginContext, SessionInfo, SessionPrompt } from "./
 const FILE_TOOLS = new Set(["edit", "write"]);
 /** Subagents nest; a deeper chain is malformed. */
 const MAX_DEPTH = 16;
+/** Cap parent-chain cache size in a long-running shared OpenCode server. */
+const MAX_PARENTS_CACHED = 1024;
 
-/** Paths a tool call wrote, or directories a shell command explicitly ran in; relative ones are relative to the session's directory. */
-export function targetsOf(tool: string, input: unknown): string[] {
+export interface OpenCodeToolPaths {
+  readonly targets: string[];
+  readonly shellTargets: string[];
+  readonly toolCwd: string | undefined;
+}
+
+/** Paths a tool call wrote, or directories a shell command explicitly ran in; relative ones resolve against `toolCwd ?? session.location.directory`. */
+export function toolPathsOf(tool: string, input: unknown): OpenCodeToolPaths {
   if (tool === "patch") {
     // Freeform tool calls (custom tools of OpenAI models) carry the patch as the whole input.
     const patch =
       typeof input === "string" ? input : isRecord(input) ? str(input.patchText) : undefined;
-    return patch ? patchTargets(patch) : [];
+    return { targets: patch ? patchTargets(patch) : [], shellTargets: [], toolCwd: undefined };
   }
-  if (!isRecord(input)) return [];
+  if (!isRecord(input)) return { targets: [], shellTargets: [], toolCwd: undefined };
   if (FILE_TOOLS.has(tool)) {
     const file = str(input.path) ?? str(input.filePath);
-    return file ? [file] : [];
+    return { targets: file ? [file] : [], shellTargets: [], toolCwd: undefined };
   }
-  if (tool !== "shell") return [];
+  if (tool !== "shell") return { targets: [], shellTargets: [], toolCwd: undefined };
   const workdir = str(input.workdir);
   const command = str(input.command);
-  // `cd` and `git -C` arguments are relative to the directory the command starts in.
-  const inner = (command ? shellTargets(command) : []).map((target) =>
-    workdir && !path.isAbsolute(target) ? path.join(workdir, target) : target,
-  );
-  return workdir ? [workdir, ...inner] : inner;
+  return {
+    targets: [],
+    shellTargets: command ? shellTargets(command) : [],
+    toolCwd: workdir,
+  };
 }
 
 /** The session's compaction marker: the id of the last completed compaction, which leads its context. */
@@ -65,10 +73,10 @@ function agentOf(sessionId: string): string | undefined {
 export class OpenCodePeers {
   readonly #session: PluginContext["session"];
   readonly #process: ProcessRef | null;
-  /** A session's parent never changes, so the chain is looked up once per session. */
+  /** A session's parent never changes; bounded LRU for a long-running shared OpenCode server. */
   readonly #parents = new Map<string, string | null>();
-  /** Checkout lookups by directory; the plugin lives as long as the OpenCode server. */
-  readonly #checkouts = new Map<string, string | undefined>();
+  /** Short-TTL, bounded checkout lookups for the shared OpenCode server. */
+  readonly #checkouts = new CheckoutCache();
 
   constructor(session: PluginContext["session"], process: ProcessRef | null) {
     this.#session = session;
@@ -81,12 +89,15 @@ export class OpenCodePeers {
     const root = await this.#rootOf(session);
     const agentId = agentOf(root);
     if (!agentId) return;
+    const paths = toolPathsOf(event.tool, event.input);
     recordToolCall({
       agentId,
       instance: root === session.id ? MAIN_INSTANCE : session.id,
       harness: "opencode",
       cwd: session.location.directory,
-      targets: targetsOf(event.tool, event.input),
+      toolCwd: paths.toolCwd,
+      targets: paths.targets,
+      shellTargets: paths.shellTargets,
       reads: pathArgs(event.input),
       sessionId: root,
       process: this.#process,
@@ -101,7 +112,7 @@ export class OpenCodePeers {
    */
   async onPrompt(event: SessionPrompt): Promise<void> {
     // A queued prompt waits behind running work; a steered note stored before it would be delivered alone.
-    if (event.delivery === "queue" || event.metadata?.automation !== undefined) return;
+    if (event.delivery === "queue" || event.metadata?.automation) return;
     if (!isUserText(str(event.prompt?.text) ?? "")) return;
     const session = await this.#session.get({ sessionID: event.sessionID });
     // Child sessions are subagents; a prompt into a running session is steered mid-turn.
@@ -130,14 +141,25 @@ export class OpenCodePeers {
     prepared.commit();
   }
 
+  #rememberParent(sessionId: string, parentId: string | null): void {
+    this.#parents.delete(sessionId);
+    if (this.#parents.size >= MAX_PARENTS_CACHED) {
+      const oldest = this.#parents.keys().next().value;
+      if (oldest !== undefined) this.#parents.delete(oldest);
+    }
+    this.#parents.set(sessionId, parentId);
+  }
+
   async #rootOf(session: SessionInfo): Promise<string> {
-    this.#parents.set(session.id, session.parentID ?? null);
+    this.#rememberParent(session.id, session.parentID ?? null);
     let current = session.id;
     for (let depth = 0; depth < MAX_DEPTH; depth++) {
       let parent = this.#parents.get(current);
       if (parent === undefined) {
         parent = (await this.#session.get({ sessionID: current })).parentID ?? null;
-        this.#parents.set(current, parent);
+        this.#rememberParent(current, parent);
+      } else {
+        this.#rememberParent(current, parent);
       }
       if (parent === null) return current;
       current = parent;

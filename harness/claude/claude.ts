@@ -13,11 +13,19 @@ import { isRecord, str } from "../stdin.ts";
 const TARGET_KEYS = ["file_path", "notebook_path"] as const;
 const WRITING_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
-function targetsOf(toolName: string | undefined, input: unknown): string[] {
-  if (!toolName || !isRecord(input)) return [];
-  if (toolName === "Bash") return shellTargets(str(input.command) ?? "");
-  if (!WRITING_TOOLS.has(toolName)) return [];
-  return TARGET_KEYS.map((key) => str(input[key])).filter((value) => value !== undefined);
+function toolPathsOf(
+  toolName: string | undefined,
+  input: unknown,
+): { targets: string[]; shellTargets: string[] } {
+  if (!toolName || !isRecord(input)) return { targets: [], shellTargets: [] };
+  if (toolName === "Bash") {
+    return { targets: [], shellTargets: shellTargets(str(input.command) ?? "") };
+  }
+  if (!WRITING_TOOLS.has(toolName)) return { targets: [], shellTargets: [] };
+  return {
+    targets: TARGET_KEYS.map((key) => str(input[key])).filter((value) => value !== undefined),
+    shellTargets: [],
+  };
 }
 
 export function handle(
@@ -32,12 +40,14 @@ export function handle(
   const subagent = str(input.agent_id);
 
   if (event === "PostToolUse" || event === "PostToolUseFailure") {
+    const paths = toolPathsOf(str(input.tool_name), input.tool_input);
     recordToolCall({
       agentId,
       instance: subagent ?? MAIN_INSTANCE,
       harness: "claude",
       cwd,
-      targets: targetsOf(str(input.tool_name), input.tool_input),
+      targets: paths.targets,
+      shellTargets: paths.shellTargets,
       reads: pathArgs(input.tool_input),
       sessionId,
       process: harnessProcess(agentId) ?? null,

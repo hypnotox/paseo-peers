@@ -4,6 +4,7 @@
 // only the newest steps and the compaction count streams the file.
 
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { countJsonlRecords } from "../jsonl.ts";
 import { isRecord } from "../stdin.ts";
 
 const BLOCK_BYTES = 65_536;
@@ -22,9 +23,10 @@ function* linesBackwards(file: string): Generator<string> {
       const size = Math.min(BLOCK_BYTES, position);
       position -= size;
       const block = Buffer.alloc(size);
-      readSync(fd, block, 0, size, position);
+      const bytesRead = readSync(fd, block, 0, size, position);
+      if (bytesRead === 0) break;
       // Splitting at the newline byte is safe in UTF-8: it never occurs inside a multi-byte character.
-      const data = Buffer.concat([block, rest]);
+      const data = Buffer.concat([block.subarray(0, bytesRead), rest]);
       let end = data.length;
       for (let index = data.length - 1; index >= 0; index--) {
         if (data[index] !== NEWLINE) continue;
@@ -71,7 +73,8 @@ export function personPrompt(stepsNewestFirst: Iterable<unknown>): string | unde
   return undefined;
 }
 
-const USER_REQUEST = /^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>/;
+const USER_REQUEST =
+  /^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>(?:\n<ADDITIONAL_METADATA>[\s\S]*|\s*)$/;
 
 /** The text the person sent: agy wraps it in `<USER_REQUEST>` and appends metadata. */
 export function requestText(content: string): string {
@@ -79,37 +82,15 @@ export function requestText(content: string): string {
 }
 
 /**
- * Go's JSON encoder writes no spaces, and a quote inside a string value is
- * escaped, so this byte sequence marks a step's own type and nothing else.
- */
-const CHECKPOINT = Buffer.from('"type":"CHECKPOINT"');
-
-/**
  * The number of compactions so far: each one appends a `CHECKPOINT` step, and
- * agy has no compaction hook. Streams the file in blocks. Throws when the file
- * is unreadable.
+ * agy has no compaction hook. Streams the file in blocks and JSON-parses only
+ * lines containing `"CHECKPOINT"`, rejecting quoted strings and nested objects.
+ * Throws when the file is unreadable.
  */
 export function checkpointCount(file: string): number {
-  const fd = openSync(file, "r");
-  try {
-    let count = 0;
-    let carry = Buffer.alloc(0);
-    const block = Buffer.alloc(BLOCK_BYTES);
-    for (;;) {
-      const read = readSync(fd, block, 0, BLOCK_BYTES, null);
-      if (read === 0) return count;
-      const data = Buffer.concat([carry, block.subarray(0, read)]);
-      let from = 0;
-      for (;;) {
-        const found = data.indexOf(CHECKPOINT, from);
-        if (found < 0) break;
-        count++;
-        from = found + CHECKPOINT.length;
-      }
-      // Keep a tail too short to hold a whole match, so a match split across blocks is found once.
-      carry = Buffer.from(data.subarray(Math.max(from, data.length - (CHECKPOINT.length - 1))));
-    }
-  } finally {
-    closeSync(fd);
-  }
+  return countJsonlRecords(
+    file,
+    '"CHECKPOINT"',
+    (step) => isRecord(step) && step.type === "CHECKPOINT",
+  );
 }

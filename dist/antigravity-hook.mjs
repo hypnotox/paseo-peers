@@ -221,6 +221,7 @@ function peerView(world, self, current) {
 }
 
 // harness/command.ts
+import path from "node:path";
 var ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var COMMAND_PREFIXES = /* @__PURE__ */ new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "{"]);
 var GIT_ARG_FLAGS = /* @__PURE__ */ new Set([
@@ -232,6 +233,8 @@ var GIT_ARG_FLAGS = /* @__PURE__ */ new Set([
   "--super-prefix"
 ]);
 var CD_FLAGS = /* @__PURE__ */ new Set(["-L", "-P", "-e", "-@"]);
+var PUSHD_ROTATION = /^[+-]\d+$/;
+var DIGITS_ONLY = /^\d+$/;
 function skipHeredocs(text, start, heredocs) {
   let i = start;
   for (const { delimiter, stripTabs } of heredocs) {
@@ -247,14 +250,17 @@ function skipHeredocs(text, start, heredocs) {
   }
   return i;
 }
-function tokenizeShell(text) {
-  const segments = [];
+function scanShell(text, start, stopOnCloseParen) {
+  const items = [];
   let words = [];
   let current = "";
   let started = false;
+  let quotedWord = false;
   let quote;
+  let after = "start";
   const heredocs = [];
   let expectHeredoc;
+  let expectRedirTarget = false;
   let hadHeredoc = false;
   let hasSeparator = false;
   const finishWord = () => {
@@ -262,20 +268,25 @@ function tokenizeShell(text) {
     if (expectHeredoc) {
       heredocs.push({ delimiter: current, stripTabs: expectHeredoc.stripTabs });
       expectHeredoc = void 0;
+    } else if (expectRedirTarget) {
+      expectRedirTarget = false;
     } else {
       words.push(current);
     }
     current = "";
     started = false;
+    quotedWord = false;
   };
-  const finishSegment = () => {
+  const finishSegment = (nextAfter) => {
     finishWord();
+    expectRedirTarget = false;
     if (words.length > 0) {
-      segments.push(words);
+      items.push({ kind: "cmd", words, after });
       words = [];
     }
+    after = nextAfter;
   };
-  let i = 0;
+  let i = start;
   while (i < text.length) {
     const char = text.charAt(i);
     if (quote === "'") {
@@ -288,6 +299,16 @@ function tokenizeShell(text) {
       if (char === '"') {
         quote = void 0;
         i++;
+      } else if (char === "$" && text[i + 1] === "(") {
+        const inner = scanShell(text, i + 2, true);
+        items.push({ kind: "subshell", items: inner.items });
+        hadHeredoc ||= inner.hadHeredoc;
+        hasSeparator = true;
+        i = inner.nextIndex;
+        if (!inner.balanced) {
+          return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+        }
+        current += "$()";
       } else if (char === "\\" && i + 1 < text.length) {
         const next = text.charAt(i + 1);
         if (next === "\n") {
@@ -311,6 +332,7 @@ function tokenizeShell(text) {
         if (next !== "\n") {
           current += next;
           started = true;
+          quotedWord = true;
         }
         i += 2;
       } else {
@@ -323,6 +345,7 @@ function tokenizeShell(text) {
     if (char === "'" || char === '"') {
       quote = char;
       started = true;
+      quotedWord = true;
       i++;
       continue;
     }
@@ -330,12 +353,47 @@ function tokenizeShell(text) {
       while (i < text.length && text[i] !== "\n") i++;
       continue;
     }
+    if (char === "$" && text[i + 1] === "(") {
+      const inner = scanShell(text, i + 2, true);
+      items.push({ kind: "subshell", items: inner.items });
+      hadHeredoc ||= inner.hadHeredoc;
+      hasSeparator = true;
+      i = inner.nextIndex;
+      if (!inner.balanced) {
+        return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+      }
+      current += "$()";
+      started = true;
+      continue;
+    }
+    if (char === "(") {
+      finishSegment("break");
+      hasSeparator = true;
+      const inner = scanShell(text, i + 1, true);
+      items.push({ kind: "subshell", items: inner.items });
+      hadHeredoc ||= inner.hadHeredoc;
+      i = inner.nextIndex;
+      if (!inner.balanced) {
+        return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
+      }
+      after = "seq";
+      continue;
+    }
+    if (char === ")") {
+      finishSegment("break");
+      hasSeparator = true;
+      if (stopOnCloseParen) {
+        return { items, nextIndex: i + 1, balanced: true, hadHeredoc, hasSeparator };
+      }
+      i++;
+      continue;
+    }
     if (char === "\n") {
-      finishSegment();
+      finishSegment("seq");
       hasSeparator = true;
       i++;
       if (expectHeredoc) {
-        return { segments, balanced: true, hadHeredoc: true, hasSeparator };
+        return { items, nextIndex: i, balanced: true, hadHeredoc: true, hasSeparator };
       }
       if (heredocs.length > 0) {
         i = skipHeredocs(text, i, heredocs);
@@ -349,8 +407,15 @@ function tokenizeShell(text) {
       continue;
     }
     if (char === "<" && text[i + 1] === "<") {
-      finishWord();
+      if (started && !quotedWord && DIGITS_ONLY.test(current)) {
+        current = "";
+        started = false;
+      } else {
+        finishWord();
+      }
+      hasSeparator = true;
       if (text[i + 2] === "<") {
+        expectRedirTarget = true;
         i += 3;
       } else if (text[i + 2] === "-") {
         expectHeredoc = { stripTabs: true };
@@ -363,19 +428,43 @@ function tokenizeShell(text) {
       }
       continue;
     }
-    if ((char === ">" || char === "<") && text[i + 1] === "&" || char === "&" && text[i + 1] === ">") {
-      finishWord();
-      i += 2;
+    if (char === ">" || char === "<" || char === "&" && text[i + 1] === ">") {
+      if (started && !quotedWord && DIGITS_ONLY.test(current)) {
+        current = "";
+        started = false;
+      } else {
+        finishWord();
+      }
+      hasSeparator = true;
+      expectRedirTarget = true;
+      if (char === "&" && text[i + 1] === ">" && text[i + 2] === ">") i += 3;
+      else if (char === ">" && (text[i + 1] === ">" || text[i + 1] === "&" || text[i + 1] === "|") || char === "<" && (text[i + 1] === "&" || text[i + 1] === ">") || char === "&" && text[i + 1] === ">") {
+        i += 2;
+      } else {
+        i += 1;
+      }
       continue;
     }
-    if (char === "&" && text[i + 1] === "&" || char === "|" && text[i + 1] === "|") {
-      finishSegment();
+    if (char === "&" && text[i + 1] === "&") {
+      finishSegment("seq");
       hasSeparator = true;
       i += 2;
       continue;
     }
-    if (char === ";" || char === "|" || char === "&" || char === "(" || char === ")") {
-      finishSegment();
+    if (char === "|" && text[i + 1] === "|") {
+      finishSegment("break");
+      hasSeparator = true;
+      i += 2;
+      continue;
+    }
+    if (char === ";") {
+      finishSegment("seq");
+      hasSeparator = true;
+      i++;
+      continue;
+    }
+    if (char === "|" || char === "&") {
+      finishSegment("break");
       hasSeparator = true;
       i++;
       continue;
@@ -384,11 +473,11 @@ function tokenizeShell(text) {
     started = true;
     i++;
   }
-  if (quote !== void 0) {
-    return { segments, balanced: false, hadHeredoc, hasSeparator };
+  if (quote !== void 0 || stopOnCloseParen) {
+    return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
   }
-  finishSegment();
-  return { segments, balanced: true, hadHeredoc, hasSeparator };
+  finishSegment("seq");
+  return { items, nextIndex: i, balanced: true, hadHeredoc, hasSeparator };
 }
 function resolveWord(word, home) {
   if (!word || word === "-" || /[$`*?]/.test(word)) return void 0;
@@ -398,7 +487,7 @@ function resolveWord(word, home) {
   if (word.startsWith("~")) return void 0;
   return word;
 }
-function cdTarget(words, start, home) {
+function cdTarget(words, start, home, isPushd) {
   let index = start;
   while (index < words.length) {
     const arg = words[index];
@@ -407,13 +496,15 @@ function cdTarget(words, start, home) {
       index++;
       break;
     }
-    if (CD_FLAGS.has(arg)) {
+    if (isPushd ? arg === "-n" : CD_FLAGS.has(arg)) {
       index++;
       continue;
     }
     break;
   }
-  return resolveWord(words[index], home);
+  const raw = words[index];
+  if (isPushd && raw !== void 0 && PUSHD_ROTATION.test(raw)) return void 0;
+  return resolveWord(raw, home);
 }
 function gitTarget(words, start, home) {
   let dir;
@@ -441,13 +532,23 @@ function gitTarget(words, start, home) {
     }
     const resolved = resolveWord(raw, home);
     if (resolved === void 0) return void 0;
-    dir = dir === void 0 || resolved.startsWith("/") ? resolved : `${dir.replace(/\/+$/, "")}/${resolved}`;
+    dir = dir === void 0 ? resolved : joinLexical(dir, resolved);
   }
   return dir;
 }
-function shellTargets(command, home = process.env.HOME) {
-  const targets = [];
-  for (const words of tokenizeShell(command).segments) {
+function joinLexical(base, target) {
+  if (path.isAbsolute(target) || base === "") return target;
+  return path.posix.join(base, target);
+}
+function collectTargets(items, home, initialCwd, targets) {
+  let cwd = initialCwd;
+  for (const item of items) {
+    if (item.kind === "subshell") {
+      collectTargets(item.items, home, cwd, targets);
+      continue;
+    }
+    if (item.after === "break") cwd = void 0;
+    const { words } = item;
     let cmdIndex = 0;
     while (cmdIndex < words.length) {
       const word = words[cmdIndex];
@@ -456,19 +557,42 @@ function shellTargets(command, home = process.env.HOME) {
     }
     const cmd = words[cmdIndex];
     if (cmd === "cd" || cmd === "pushd") {
-      const target = cdTarget(words, cmdIndex + 1, home);
-      if (target !== void 0) targets.push(target);
+      const target = cdTarget(words, cmdIndex + 1, home, cmd === "pushd");
+      if (target === void 0) {
+        cwd = void 0;
+      } else if (path.isAbsolute(target)) {
+        cwd = target;
+        targets.push(target);
+      } else if (cwd !== void 0) {
+        cwd = joinLexical(cwd, target);
+        targets.push(cwd);
+      }
+    } else if (cmd === "popd") {
+      cwd = void 0;
     } else if (cmd === "git" || cmd?.endsWith("/git")) {
       const target = gitTarget(words, cmdIndex + 1, home);
-      if (target !== void 0) targets.push(target);
+      if (target === void 0) continue;
+      if (path.isAbsolute(target)) {
+        targets.push(target);
+      } else if (cwd !== void 0) {
+        targets.push(joinLexical(cwd, target));
+      }
     }
   }
+}
+function shellTargets(command, home = process.env.HOME) {
+  const targets = [];
+  collectTargets(scanShell(command, 0, false).items, home, "", targets);
   return targets;
 }
 
+// harness/core.ts
+import { existsSync as existsSync3 } from "node:fs";
+import path4 from "node:path";
+
 // server/checkout.ts
 import { realpathSync, statSync } from "node:fs";
-import path from "node:path";
+import path2 from "node:path";
 var DEFAULT_TTL_MS = 3e4;
 var DEFAULT_MAX_ENTRIES = 512;
 var CheckoutCache = class {
@@ -515,9 +639,9 @@ function checkoutOf(target, cache) {
   let directory;
   try {
     const real = realpathSync(target);
-    directory = statSync(real).isDirectory() ? real : path.dirname(real);
+    directory = statSync(real).isDirectory() ? real : path2.dirname(real);
   } catch {
-    directory = nearestExisting(path.resolve(target));
+    directory = nearestExisting(path2.resolve(target));
     if (directory === "") return void 0;
   }
   const cached = cacheLookup(cache, directory);
@@ -525,11 +649,11 @@ function checkoutOf(target, cache) {
   let current = directory;
   for (; ; ) {
     try {
-      statSync(path.join(current, ".git"));
+      statSync(path2.join(current, ".git"));
       cacheRemember(cache, directory, current);
       return current;
     } catch {
-      const parent = path.dirname(current);
+      const parent = path2.dirname(current);
       if (parent === current) {
         cacheRemember(cache, directory, void 0);
         return void 0;
@@ -543,16 +667,16 @@ function nearestExisting(start) {
   for (; ; ) {
     try {
       const real = realpathSync(current);
-      return statSync(real).isDirectory() ? real : path.dirname(real);
+      return statSync(real).isDirectory() ? real : path2.dirname(real);
     } catch {
-      const parent = path.dirname(current);
+      const parent = path2.dirname(current);
       if (parent === current) return "";
       current = parent;
     }
   }
 }
 function resolveAgainst(cwd, target) {
-  return path.isAbsolute(target) ? target : path.resolve(cwd, target);
+  return path2.isAbsolute(target) ? target : path2.resolve(cwd, target);
 }
 
 // server/registry.ts
@@ -568,9 +692,9 @@ import {
   writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
-import path2 from "node:path";
+import path3 from "node:path";
 function stateDir() {
-  return process.env.PASEO_PEERS_STATE_DIR || path2.join(homedir(), ".local", "state", "paseo-peers");
+  return process.env.PASEO_PEERS_STATE_DIR || path3.join(homedir(), ".local", "state", "paseo-peers");
 }
 function segment(value) {
   const safe = value.replace(/[^A-Za-z0-9_.-]/g, "_");
@@ -584,7 +708,7 @@ function readJson(file) {
   }
 }
 function writeJson(file, value) {
-  mkdirSync(path2.dirname(file), { recursive: true });
+  mkdirSync(path3.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   writeFileSync(temporary, JSON.stringify(value));
   renameSync(temporary, file);
@@ -608,7 +732,7 @@ function parseProcessRef(value) {
 var REWRITE_AFTER_MS = 1e4;
 function signalFile(agentId, instance, kind, checkout) {
   const digest = createHash("sha256").update(`${kind}\0${checkout}`).digest("hex").slice(0, 24);
-  return path2.join(stateDir(), "signals", segment(agentId), segment(instance), `${digest}.json`);
+  return path3.join(stateDir(), "signals", segment(agentId), segment(instance), `${digest}.json`);
 }
 function sameProcess(a, b) {
   return a?.pid === b?.pid && a?.start === b?.start;
@@ -664,13 +788,13 @@ function listDir(directory) {
   }
 }
 function readSignals() {
-  const root = path2.join(stateDir(), "signals");
+  const root = path3.join(stateDir(), "signals");
   const signals = [];
   for (const agent of listDir(root)) {
-    for (const instance of listDir(path2.join(root, agent))) {
-      for (const name of listDir(path2.join(root, agent, instance))) {
+    for (const instance of listDir(path3.join(root, agent))) {
+      for (const name of listDir(path3.join(root, agent, instance))) {
         if (!name.endsWith(".json")) continue;
-        const signal = parseSignal(readJson(path2.join(root, agent, instance, name)));
+        const signal = parseSignal(readJson(path3.join(root, agent, instance, name)));
         if (signal) signals.push(signal);
       }
     }
@@ -678,7 +802,7 @@ function readSignals() {
   return signals;
 }
 function agentsFile() {
-  return path2.join(stateDir(), "agents.json");
+  return path3.join(stateDir(), "agents.json");
 }
 var STATUSES = /* @__PURE__ */ new Set(["initializing", "idle", "running", "error", "closed"]);
 function parseAgent(value) {
@@ -708,7 +832,7 @@ function readSnapshot() {
   };
 }
 function overrideFile(agentId) {
-  return path2.join(stateDir(), "overrides", `${segment(agentId)}.json`);
+  return path3.join(stateDir(), "overrides", `${segment(agentId)}.json`);
 }
 function parseOverride(value) {
   if (!isRecord2(value)) return void 0;
@@ -723,10 +847,10 @@ function readOverride(agentId) {
 }
 function readOverrides() {
   const overrides = /* @__PURE__ */ new Map();
-  const dir = path2.join(stateDir(), "overrides");
+  const dir = path3.join(stateDir(), "overrides");
   for (const name of listDir(dir)) {
     if (!name.endsWith(".json")) continue;
-    const parsed = parseOverride(readJson(path2.join(dir, name)));
+    const parsed = parseOverride(readJson(path3.join(dir, name)));
     if (!parsed) continue;
     const agentId = parsed.agentId ?? name.slice(0, -".json".length);
     overrides.set(agentId, { checkout: parsed.checkout, setAt: parsed.setAt });
@@ -738,7 +862,7 @@ function clearOverride(agentId) {
 }
 function announcedFile(agentId, session) {
   const digest = createHash("sha256").update(session).digest("hex").slice(0, 24);
-  return path2.join(stateDir(), "notified", segment(agentId), `${digest}.json`);
+  return path3.join(stateDir(), "notified", segment(agentId), `${digest}.json`);
 }
 function readAnnounced(agentId, session) {
   const value = readJson(announcedFile(agentId, session));
@@ -858,19 +982,29 @@ function recordToolCall(call) {
       sessionId: call.sessionId
     };
     const here = call.cwd ? checkoutOf(call.cwd, call.cache) : void 0;
-    const checkouts = (paths) => {
+    const effectiveCwd = call.toolCwd && call.cwd ? resolveAgainst(call.cwd, call.toolCwd) : call.toolCwd ?? call.cwd;
+    const toolCheckout = effectiveCwd ? checkoutOf(effectiveCwd, call.cache) : void 0;
+    const checkouts = (paths, requireExisting) => {
       const found = /* @__PURE__ */ new Set();
       for (const target of paths) {
         if (!target) continue;
-        if (!call.cwd && !target.startsWith("/")) continue;
-        const resolved = call.cwd ? resolveAgainst(call.cwd, target) : target;
+        if (!effectiveCwd && !path4.isAbsolute(target)) continue;
+        const resolved = effectiveCwd ? resolveAgainst(effectiveCwd, target) : target;
+        if (requireExisting && !existsSync3(resolved)) continue;
         const checkout = checkoutOf(resolved, call.cache);
         if (checkout) found.add(checkout);
       }
       return found;
     };
-    const targets = checkouts(call.targets);
-    const elsewhere = [...targets, ...checkouts(call.reads ?? [])].some((c) => c !== here);
+    const writeTargets = checkouts(call.targets, false);
+    const moveTargets = new Set(
+      [...checkouts(call.shellTargets ?? [], true)].filter((checkout) => checkout !== here)
+    );
+    const targets = /* @__PURE__ */ new Set([...writeTargets, ...moveTargets]);
+    if (toolCheckout && toolCheckout !== here && targets.size === 0) {
+      targets.add(toolCheckout);
+    }
+    const elsewhere = toolCheckout !== void 0 && toolCheckout !== here || [...targets, ...checkouts(call.reads ?? [], false)].some((c) => c !== here);
     if (here && !elsewhere) writeSignal({ ...base, checkout: here, kind: "cwd" });
     for (const checkout of targets) writeSignal({ ...base, checkout, kind: "target" });
   } catch (error) {
@@ -937,24 +1071,73 @@ function pathArgs(input) {
 }
 
 // harness/antigravity/transcript.ts
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync as closeSync2, fstatSync, openSync as openSync2, readSync as readSync2 } from "node:fs";
+
+// harness/jsonl.ts
+import { closeSync, openSync, readSync } from "node:fs";
 var BLOCK_BYTES = 65536;
 var NEWLINE = 10;
+function countJsonlRecords(file, needle, predicate) {
+  const fd = openSync(file, "r");
+  const marker = Buffer.from(needle, "utf8");
+  try {
+    let count = 0;
+    const carry = [];
+    const block = Buffer.alloc(BLOCK_BYTES);
+    const checkLine = (line) => {
+      if (line.length === 0 || !line.includes(marker)) return;
+      try {
+        if (predicate(JSON.parse(line.toString("utf8")))) count++;
+      } catch {
+      }
+    };
+    for (; ; ) {
+      const read = readSync(fd, block, 0, BLOCK_BYTES, null);
+      if (read === 0) break;
+      const chunk = block.subarray(0, read);
+      let start = 0;
+      for (; ; ) {
+        const nl = chunk.indexOf(NEWLINE, start);
+        if (nl < 0) break;
+        const slice = chunk.subarray(start, nl);
+        if (carry.length > 0) {
+          carry.push(Buffer.from(slice));
+          checkLine(Buffer.concat(carry));
+          carry.length = 0;
+        } else {
+          checkLine(slice);
+        }
+        start = nl + 1;
+      }
+      const tail = chunk.subarray(start);
+      if (tail.length > 0) carry.push(Buffer.from(tail));
+    }
+    if (carry.length > 0) checkLine(Buffer.concat(carry));
+    return count;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// harness/antigravity/transcript.ts
+var BLOCK_BYTES2 = 65536;
+var NEWLINE2 = 10;
 var MAX_STEPS_SCANNED = 50;
 function* linesBackwards(file) {
-  const fd = openSync(file, "r");
+  const fd = openSync2(file, "r");
   try {
     let position = fstatSync(fd).size;
     let rest = Buffer.alloc(0);
     while (position > 0) {
-      const size = Math.min(BLOCK_BYTES, position);
+      const size = Math.min(BLOCK_BYTES2, position);
       position -= size;
       const block = Buffer.alloc(size);
-      readSync(fd, block, 0, size, position);
-      const data = Buffer.concat([block, rest]);
+      const bytesRead = readSync2(fd, block, 0, size, position);
+      if (bytesRead === 0) break;
+      const data = Buffer.concat([block.subarray(0, bytesRead), rest]);
       let end = data.length;
       for (let index = data.length - 1; index >= 0; index--) {
-        if (data[index] !== NEWLINE) continue;
+        if (data[index] !== NEWLINE2) continue;
         const line = data.subarray(index + 1, end).toString("utf8");
         if (line.trim() !== "") yield line;
         end = index;
@@ -964,7 +1147,7 @@ function* linesBackwards(file) {
     const first = rest.toString("utf8");
     if (first.trim() !== "") yield first;
   } finally {
-    closeSync(fd);
+    closeSync2(fd);
   }
 }
 function* newestSteps(file) {
@@ -984,52 +1167,43 @@ function personPrompt(stepsNewestFirst) {
   }
   return void 0;
 }
-var USER_REQUEST = /^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>/;
+var USER_REQUEST = /^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>(?:\n<ADDITIONAL_METADATA>[\s\S]*|\s*)$/;
 function requestText(content) {
   return USER_REQUEST.exec(content)?.[1] ?? content;
 }
-var CHECKPOINT = Buffer.from('"type":"CHECKPOINT"');
 function checkpointCount(file) {
-  const fd = openSync(file, "r");
-  try {
-    let count = 0;
-    let carry = Buffer.alloc(0);
-    const block = Buffer.alloc(BLOCK_BYTES);
-    for (; ; ) {
-      const read = readSync(fd, block, 0, BLOCK_BYTES, null);
-      if (read === 0) return count;
-      const data = Buffer.concat([carry, block.subarray(0, read)]);
-      let from = 0;
-      for (; ; ) {
-        const found = data.indexOf(CHECKPOINT, from);
-        if (found < 0) break;
-        count++;
-        from = found + CHECKPOINT.length;
-      }
-      carry = Buffer.from(data.subarray(Math.max(from, data.length - (CHECKPOINT.length - 1))));
-    }
-  } finally {
-    closeSync(fd);
-  }
+  return countJsonlRecords(
+    file,
+    '"CHECKPOINT"',
+    (step) => isRecord(step) && step.type === "CHECKPOINT"
+  );
 }
 
 // harness/antigravity/antigravity.ts
 var NOTHING = {};
-var TARGET_KEYS = {
-  write_file: ["Path"],
-  edit_file: ["Path"],
-  run_workflow: ["Cwd"]
-};
-function targetsOf(toolCall) {
-  if (!isRecord(toolCall) || !isRecord(toolCall.args)) return [];
+var TARGET_KEYS = /* @__PURE__ */ new Map([
+  ["write_file", ["Path"]],
+  ["edit_file", ["Path"]]
+]);
+function toolPathsOf(toolCall) {
+  if (!isRecord(toolCall) || !isRecord(toolCall.args)) {
+    return { targets: [], shellTargets: [], toolCwd: void 0 };
+  }
   const name = str(toolCall.name);
   const args = toolCall.args;
   if (name === "run_command") {
     const command = str(args.CommandLine);
-    return command ? shellTargets(command) : [];
+    return { targets: [], shellTargets: command ? shellTargets(command) : [], toolCwd: void 0 };
   }
-  const keys = name ? TARGET_KEYS[name] : void 0;
-  return (keys ?? []).map((key) => str(args[key])).filter((value) => value !== void 0);
+  if (name === "run_workflow") {
+    return { targets: [], shellTargets: [], toolCwd: str(args.Cwd) };
+  }
+  const keys = name ? TARGET_KEYS.get(name) : void 0;
+  return {
+    targets: (keys ?? []).map((key) => str(args[key])).filter((value) => value !== void 0),
+    shellTargets: [],
+    toolCwd: void 0
+  };
 }
 function promptNote(agentId, conversationId, cwd, transcript, now) {
   let epoch;
@@ -1050,12 +1224,15 @@ function handle(input, agentId, now) {
   const subagent = conversationId !== void 0 && conversationId !== root ? conversationId : void 0;
   const cwd = str(input.cwd);
   if (event === "PostToolUse") {
+    const paths = toolPathsOf(input.toolCall);
     recordToolCall({
       agentId,
       instance: subagent ?? MAIN_INSTANCE,
       harness: "antigravity",
       cwd,
-      targets: targetsOf(input.toolCall),
+      toolCwd: paths.toolCwd,
+      targets: paths.targets,
+      shellTargets: paths.shellTargets,
       reads: isRecord(input.toolCall) ? pathArgs(input.toolCall.args) : [],
       sessionId: root ?? null,
       process: harnessProcess(agentId) ?? null,

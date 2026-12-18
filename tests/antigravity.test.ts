@@ -167,6 +167,14 @@ describe("PostToolUse", () => {
     handle(toolCall("read_file", { Path: path.join(worktree, "a.txt") }), OTHER_READER, Date.now());
     expect(signalsOf(OTHER_READER)).toEqual([]);
   });
+
+  it("handles prototype-key tool names safely and treats same-checkout run_workflow Cwd as cwd only", () => {
+    expect(handle(toolCall("toString", {}), ME, Date.now())).toEqual({});
+    expect(
+      handle(toolCall("run_workflow", { Cwd: path.join(repo, "src") }), ME, Date.now()),
+    ).toEqual({});
+    expect(signalsOf(ME)).toEqual([expect.objectContaining({ kind: "cwd", checkout: repo })]);
+  });
 });
 
 const OTHER_READER = "agent-reader";

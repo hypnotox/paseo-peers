@@ -77,8 +77,13 @@ describe("requestText", () => {
     ).toBe("/compact keep\nit");
   });
 
-  it("keeps content without the wrapper", () => {
+  it("keeps content without the wrapper and preserves literal closing tags inside the request", () => {
     expect(requestText("plain")).toBe("plain");
+    expect(
+      requestText(
+        "<USER_REQUEST>\nFix\n</USER_REQUEST>\nhandling\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow",
+      ),
+    ).toBe("Fix\n</USER_REQUEST>\nhandling");
   });
 });
 
@@ -88,11 +93,12 @@ describe("checkpointCount", () => {
     expect(checkpointCount(fixture("after-compaction.jsonl"))).toBe(1);
   });
 
-  it("finds a marker split across read blocks once, and ignores quoted text", () => {
+  it("finds a marker split across read blocks once, and ignores quoted text and nested objects", () => {
     const checkpoint = { source: "SYSTEM", type: "CHECKPOINT", content: "summary" };
     const quoting = { source: "MODEL", type: "PLANNER_RESPONSE", content: '"type":"CHECKPOINT"' };
+    const nested = { source: "MODEL", type: "TOOL_CALL", args: { type: "CHECKPOINT" } };
     for (let pad = 65_480; pad < 65_520; pad++) {
-      const file = transcript([{ pad: "z".repeat(pad) }, checkpoint, quoting, checkpoint]);
+      const file = transcript([{ pad: "z".repeat(pad) }, checkpoint, quoting, nested, checkpoint]);
       expect(checkpointCount(file)).toBe(2);
     }
   });

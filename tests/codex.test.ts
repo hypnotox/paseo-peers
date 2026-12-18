@@ -14,7 +14,7 @@ import { handle } from "../harness/codex/codex.ts";
 import { compactionEpoch } from "../harness/codex/rollout.ts";
 import { patchTargets } from "../harness/command.ts";
 import { refOf } from "../server/proc.ts";
-import { readAnnounced, readSignals, writeSignal } from "../server/registry.ts";
+import { readAnnounced, readSignals, writeOverride, writeSignal } from "../server/registry.ts";
 
 const FIXTURES = new URL("fixtures/codex/", import.meta.url);
 const PAYLOAD_TEXT = readFileSync(new URL("payloads.json", FIXTURES), "utf8");
@@ -177,6 +177,15 @@ describe("PostToolUse", () => {
     run(payload("apply_patch", { tool_input: { command: patch } }));
     expect(signalsOf(ME)).toEqual([
       { instance: "main", checkout: other, kind: "target", harness: "codex" },
+    ]);
+  });
+
+  it("treats a same-checkout workdir subdirectory as cwd only, preserving set_checkout", () => {
+    const now = Date.now();
+    writeOverride(ME, { checkout: other, setAt: now - 5000 });
+    run(payload("Bash", { cwd: path.join(repo, "sub") }), now);
+    expect(signalsOf(ME)).toEqual([
+      { instance: "main", checkout: repo, kind: "cwd", harness: "codex" },
     ]);
   });
 

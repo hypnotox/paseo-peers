@@ -18,9 +18,9 @@ The package's `exports["./server"]` points OpenCode at `dist/opencode-plugin.mjs
 | `ctx.tool.hook("execute.after")` | Signal for instance `main` (root session) or the child session's id (subagent); cwd = the calling session's `location.directory`, read on every call; session id = the root session. |
 | `ctx.session.hook("prompt")` | Note for a user prompt to an idle root session, stored by `ctx.session.synthetic({ delivery: "steer", resume: false })` right before the prompt (announcement state is saved only after `synthetic` succeeds); session = root session id, epoch = id of the last completed `compaction` message in `ctx.session.context()`, else `"0"`. |
 
-Targets: `path` of `edit` and `write` (`filePath` accepted too), the `*** Add File:`, `Update File:`, `Delete File:` and `Move to:` headers of `patch` (`patchText`, or the whole input when it is a string), and `shell`'s `workdir` plus `shellTargets` of its `command`, resolved from the `workdir`. Relative paths resolve against the session directory, as the tools do.
+Targets: `path` of `edit` and `write` (`filePath` accepted too), the `*** Add File:`, `Update File:`, `Delete File:` and `Move to:` column-0 headers of `patch` (`patchText`, or the whole input when it is a string), and `shell`'s `workdir` (as `toolCwd`) plus `shellTargets` of its `command`, resolved from `workdir`. A `workdir` in the session's own checkout counts only as `cwd`, not `target`. Relative paths resolve against `workdir ?? location.directory`, as the tools do.
 
-Prompts are skipped when they are `delivery: "queue"`, carry `metadata.automation`, start with `/`, go to a child session (`parentID`), or arrive while the session runs (`time.busy` after `time.idle`, a prompt steered mid-turn). The process recorded with signals is the OpenCode server (`process.pid`), shared by every session it serves. Each `setup` (one per location) keeps its own parent-chain and checkout caches; hooks catch and log every error.
+Prompts are skipped when they are `delivery: "queue"`, carry a truthy `metadata.automation`, start with `/`, go to a child session (`parentID`), or arrive while the session runs (`time.busy` after `time.idle`, a prompt steered mid-turn). The process recorded with signals is the OpenCode server (`process.pid`), shared by every session it serves. Each `setup` (one per location) keeps a bounded parent-chain cache and a bounded, short-TTL (30 s) checkout cache; hooks catch and log every error.
 
 ## Facts (OpenCode 2.5.0, `@opencode/plugin` 2.5.0 types and isolated trials)
 
@@ -34,7 +34,7 @@ Prompts are skipped when they are `delivery: "queue"`, carry `metadata.automatio
 
 Isolated `opencode serve` with throwaway `HOME` and `XDG_{CONFIG,DATA,STATE,CACHE}_HOME`, the repository root listed in the throwaway `opencode.json` `plugins`, `PASEO_PEERS_STATE_DIR` set for the server, and a hand-written `agents.json` mapping one session to a fake agent (daemon: a stand-in live process). The model was a scripted OpenAI-compatible endpoint that called the tools a prompt named and quoted the paseo-peers notes it received in the current turn.
 
-- A mapped session's `shell` call (`workdir: "sub"`) wrote a `cwd` and a `target` signal for `main`; a `write` into a second repository wrote a `target` signal there.
+- A mapped session's `shell` call (`workdir: "sub"`) wrote a `cwd` signal for `main` (and a `workdir` in another repository writes a `target` signal there); a `write` into a second repository wrote a `target` signal there.
 - A subagent's `shell` call wrote a `cwd` signal under the child session id, with the root session as session id.
 - An unmapped session's `shell` and `write` calls wrote nothing.
 - With a second fake agent's fresh signal in the repository, the first prompt's request carried the note (quoted back by the model); the next prompt got none.

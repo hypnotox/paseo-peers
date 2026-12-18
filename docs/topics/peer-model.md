@@ -10,6 +10,7 @@ paths:
   - "server/world.ts"
   - "harness/core.ts"
   - "harness/command.ts"
+  - "harness/jsonl.ts"
   - "harness/stdin.ts"
 ---
 
@@ -32,8 +33,8 @@ The plugin deletes an agent's files on Paseo's `agent.archive.after` (never on c
 
 ## Signals
 
-- `harness/core.ts` `recordToolCall` turns one tool call into signals: the checkout of the call's cwd (`cwd`) and of every path the call wrote or explicitly worked in (`target`). Other path-like arguments (`pathArgs`: a file read, a search directory) are `reads`: they put the instance nowhere. When any target or read lies in another checkout than the cwd, the call records no `cwd` signal: `cd ../wt && make`, or a subagent reading a worktree by absolute path, did not work where it started.
-- `harness/command.ts` `shellTargets` finds explicit directories in shell commands: `cd`/`pushd` or `git -C` in command position of a segment, honoring shell quoting and skipping heredoc bodies; `patchTargets` reads `apply_patch`-style file headers (Codex, OpenCode). Claude Code resets the shell directory outside the project between calls, so this is the only trace of such work there (verified with Claude Code 2.1.340).
+- `harness/core.ts` `recordToolCall` turns one tool call into signals: the checkout of the call's cwd (`cwd`), every path the call wrote (`targets`), and directories entered in another checkout (`shellTargets` or a `toolCwd` in another checkout, both recorded as `target`). Shell directory targets must exist on disk and only record `target` when they point outside `cwd`'s checkout, so `cd sub` or a same-checkout `workdir` does not defeat `set_checkout`. Other path-like arguments (`pathArgs`: a file read, a search directory) are `reads`: they put the instance nowhere. When `toolCwd` or any target or read lies in another checkout than the cwd, the call records no `cwd` signal: `cd ../wt && make`, or a subagent reading a worktree by absolute path, did not work where it started.
+- `harness/command.ts` `shellTargets` finds explicit directories in shell commands: `cd`/`pushd` or `git -C` in command position of a segment, chaining sequential relative directory changes while isolating subshells, honoring shell quoting (including `$(...)` inside double quotes), redirections, and heredoc bodies; `patchTargets` reads column-0 `apply_patch`-style file headers (Codex, OpenCode). Claude Code resets the shell directory outside the project between calls, so this is the only trace of such work there (verified with Claude Code 2.1.340).
 - A checkout is the real path of the nearest directory holding `.git` (directory or file), found without running `git`.
 - Prompt and turn-end hooks record nothing, so a parent waiting on a subagent in a worktree is not marked active in its root.
 

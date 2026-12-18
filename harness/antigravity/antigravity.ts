@@ -16,24 +16,36 @@ export type HookOutput =
 
 const NOTHING: HookOutput = {};
 
-/** Tool arguments that name a file the tool writes or a directory it runs in (agy 1.5.27). */
-const TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
-  write_file: ["Path"],
-  edit_file: ["Path"],
-  run_workflow: ["Cwd"],
-};
+/** Tool arguments that name a file the tool writes (agy 1.5.27). */
+const TARGET_KEYS = new Map<string, readonly string[]>([
+  ["write_file", ["Path"]],
+  ["edit_file", ["Path"]],
+]);
 
-function targetsOf(toolCall: unknown): string[] {
-  if (!isRecord(toolCall) || !isRecord(toolCall.args)) return [];
+function toolPathsOf(toolCall: unknown): {
+  targets: string[];
+  shellTargets: string[];
+  toolCwd: string | undefined;
+} {
+  if (!isRecord(toolCall) || !isRecord(toolCall.args)) {
+    return { targets: [], shellTargets: [], toolCwd: undefined };
+  }
   const name = str(toolCall.name);
   const args = toolCall.args;
   if (name === "run_command") {
     // run_command has no working-directory argument; a `cd X && …` is the only trace of elsewhere.
     const command = str(args.CommandLine);
-    return command ? shellTargets(command) : [];
+    return { targets: [], shellTargets: command ? shellTargets(command) : [], toolCwd: undefined };
   }
-  const keys = name ? TARGET_KEYS[name] : undefined;
-  return (keys ?? []).map((key) => str(args[key])).filter((value) => value !== undefined);
+  if (name === "run_workflow") {
+    return { targets: [], shellTargets: [], toolCwd: str(args.Cwd) };
+  }
+  const keys = name ? TARGET_KEYS.get(name) : undefined;
+  return {
+    targets: (keys ?? []).map((key) => str(args[key])).filter((value) => value !== undefined),
+    shellTargets: [],
+    toolCwd: undefined,
+  };
 }
 
 /** The note for a turn's first model call when a person sent its prompt; undefined otherwise. */
@@ -67,12 +79,15 @@ export function handle(input: unknown, agentId: string, now: number): HookOutput
   const cwd = str(input.cwd);
 
   if (event === "PostToolUse") {
+    const paths = toolPathsOf(input.toolCall);
     recordToolCall({
       agentId,
       instance: subagent ?? MAIN_INSTANCE,
       harness: "antigravity",
       cwd,
-      targets: targetsOf(input.toolCall),
+      toolCwd: paths.toolCwd,
+      targets: paths.targets,
+      shellTargets: paths.shellTargets,
       reads: isRecord(input.toolCall) ? pathArgs(input.toolCall.args) : [],
       sessionId: root ?? null,
       process: harnessProcess(agentId) ?? null,

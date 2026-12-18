@@ -11,7 +11,7 @@ The repository root is the agy plugin (`plugin.json`, root `hooks.json`). Both e
 
 | Event | Effect |
 |---|---|
-| `PostToolUse` (matcher `*`) | Signal for instance `main`, or the subagent's `conversationId`; targets: `Path` of `write_file` and `edit_file`, `Cwd` of `run_workflow`, and `shellTargets` of `run_command`'s `CommandLine`. Session = `rootConversationId`. |
+| `PostToolUse` (matcher `*`) | Signal for instance `main`, or the subagent's `conversationId`; write targets: `Path` of `write_file` and `edit_file`, `toolCwd`: `Cwd` of `run_workflow`, `shellTargets`: `run_command`'s `CommandLine`. Session = `rootConversationId`. |
 | `PreInvocation` | On a person's prompt to the main conversation: the note as `{"injectSteps":[{"systemMessage":{"systemMessage": note}}]}`; session = `conversationId`, epoch = number of `CHECKPOINT` steps in the transcript. |
 
 Packaging rules:
@@ -29,7 +29,7 @@ Packaging rules:
 - It stops at the first `MODEL` step: background-task and subagent wake-ups write their `SYSTEM` step only after the call's hooks ran, so the model spoke last.
 - A `USER_INPUT` step with source `USER_EXPLICIT` is a person's prompt. agy wraps its text in `<USER_REQUEST>`. Text starting with `/` is a slash command and gets no note (`isUserText`).
 
-The compaction epoch needs the whole file. `checkpointCount` streams it in 64 KiB blocks and counts the bytes `"type":"CHECKPOINT"`. Go's JSON encoder writes no spaces and escapes quotes inside strings, so only a step's own type matches. agy has no compaction hook.
+The compaction epoch needs the whole file. `checkpointCount` streams it in 64 KiB blocks (`harness/jsonl.ts`) and JSON-parses only lines containing `"CHECKPOINT"`, counting top-level `type === "CHECKPOINT"` steps so quoted strings and nested objects never match. agy has no compaction hook.
 
 ## Payload facts (agy 1.5.27)
 
