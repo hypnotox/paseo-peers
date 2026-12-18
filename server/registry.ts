@@ -56,6 +56,10 @@ function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+function nonEmptyStr(value: unknown): string | undefined {
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
 function parseProcessRef(value: unknown): ProcessRef | null {
   if (!isRecord(value)) return null;
   if (typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid <= 0) return null;
@@ -79,6 +83,10 @@ function signalFile(agentId: string, instance: string, kind: SignalKind, checkou
   return path.join(stateDir(), "signals", segment(agentId), segment(instance), `${digest}.json`);
 }
 
+function sameProcess(a: ProcessRef | null, b: ProcessRef | null): boolean {
+  return a?.pid === b?.pid && a?.start === b?.start;
+}
+
 function shouldSkipRewrite(file: string, record: SignalRecord): boolean {
   let mtimeMs: number;
   try {
@@ -86,7 +94,11 @@ function shouldSkipRewrite(file: string, record: SignalRecord): boolean {
   } catch {
     return false;
   }
-  if (record.at - mtimeMs >= REWRITE_AFTER_MS) return false;
+  if (record.at < mtimeMs || record.at - mtimeMs >= REWRITE_AFTER_MS) return false;
+  const existing = parseSignal(readJson(file));
+  if (existing === undefined) return false;
+  // A restarted harness process within 10 s must replace the dead process ref immediately.
+  if (!sameProcess(existing.process, record.process)) return false;
   if (record.kind !== "target") return true;
   const override = readOverride(record.agentId);
   if (
@@ -98,8 +110,7 @@ function shouldSkipRewrite(file: string, record: SignalRecord): boolean {
   }
   // A target signal elsewhere counts only when `at >= override.setAt`; do not skip
   // a rewrite that crosses that boundary from a pre-override signal to a post-override one.
-  const existing = parseSignal(readJson(file));
-  return existing !== undefined && existing.at >= override.setAt;
+  return existing.at >= override.setAt;
 }
 
 /**
@@ -128,9 +139,9 @@ function parseSignal(value: unknown): SignalRecord | undefined {
     checkout,
     kind,
     at,
-    harness: str(value.harness) ?? "unknown",
+    harness: nonEmptyStr(value.harness) ?? "unknown",
     process: processRef,
-    sessionId: str(value.sessionId) ?? null,
+    sessionId: nonEmptyStr(value.sessionId) ?? null,
   };
 }
 
@@ -209,13 +220,13 @@ function parseAgent(value: unknown): AgentInfo | undefined {
   return {
     id,
     title: str(value.title) ?? null,
-    provider: str(value.provider) ?? "unknown",
+    provider: nonEmptyStr(value.provider) ?? "unknown",
     status,
     backgroundCount: typeof value.backgroundCount === "number" ? value.backgroundCount : 0,
-    parentAgentId: str(value.parentAgentId) ?? null,
+    parentAgentId: nonEmptyStr(value.parentAgentId) ?? null,
     cwd: str(value.cwd) ?? "",
-    sessionId: str(value.sessionId) ?? null,
-    predecessor: str(value.predecessor) ?? null,
+    sessionId: nonEmptyStr(value.sessionId) ?? null,
+    predecessor: nonEmptyStr(value.predecessor) ?? null,
   };
 }
 
@@ -243,26 +254,34 @@ function overrideFile(agentId: string): string {
   return path.join(stateDir(), "overrides", `${segment(agentId)}.json`);
 }
 
-export function readOverride(agentId: string): Override | undefined {
-  const value = readJson(overrideFile(agentId));
+function parseOverride(value: unknown): (Override & { agentId?: string }) | undefined {
   if (!isRecord(value)) return undefined;
-  const checkout = str(value.checkout);
-  return checkout && typeof value.setAt === "number" ? { checkout, setAt: value.setAt } : undefined;
+  const checkout = nonEmptyStr(value.checkout);
+  if (!checkout || typeof value.setAt !== "number") return undefined;
+  const agentId = nonEmptyStr(value.agentId);
+  return agentId ? { agentId, checkout, setAt: value.setAt } : { checkout, setAt: value.setAt };
+}
+
+export function readOverride(agentId: string): Override | undefined {
+  const parsed = parseOverride(readJson(overrideFile(agentId)));
+  return parsed ? { checkout: parsed.checkout, setAt: parsed.setAt } : undefined;
 }
 
 export function readOverrides(): Map<string, Override> {
   const overrides = new Map<string, Override>();
-  for (const name of listDir(path.join(stateDir(), "overrides"))) {
+  const dir = path.join(stateDir(), "overrides");
+  for (const name of listDir(dir)) {
     if (!name.endsWith(".json")) continue;
-    const agentId = name.slice(0, -".json".length);
-    const override = readOverride(agentId);
-    if (override) overrides.set(agentId, override);
+    const parsed = parseOverride(readJson(path.join(dir, name)));
+    if (!parsed) continue;
+    const agentId = parsed.agentId ?? name.slice(0, -".json".length);
+    overrides.set(agentId, { checkout: parsed.checkout, setAt: parsed.setAt });
   }
   return overrides;
 }
 
 export function writeOverride(agentId: string, override: Override): void {
-  writeJson(overrideFile(agentId), override);
+  writeJson(overrideFile(agentId), { agentId, ...override });
 }
 
 export function clearOverride(agentId: string): void {

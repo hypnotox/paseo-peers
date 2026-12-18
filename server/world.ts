@@ -12,12 +12,10 @@ import { clearOverride, readOverrides, readSignals, readSnapshot } from "./regis
 export function loadWorld(now: number): World {
   const snapshot = readSnapshot();
   const fresh = snapshot?.daemon != null && isAlive(snapshot.daemon);
+  // Keep closed agents in `world.agents` so `shared/model.ts` can traverse closed parents
+  // for descendant exclusion and titles while excluding closed agents from peer candidacy.
   const agents = fresh
-    ? new Map<string, AgentInfo>(
-        snapshot.agents
-          .filter((agent) => agent.status !== "closed")
-          .map((agent) => [agent.id, agent] as const),
-      )
+    ? new Map<string, AgentInfo>(snapshot.agents.map((agent) => [agent.id, agent] as const))
     : undefined;
 
   const signals = readSignals().filter((signal) =>

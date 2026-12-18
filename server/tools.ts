@@ -26,7 +26,9 @@ export const checkoutPeersTool = defineAgentTool({
     if (view.checkouts.length === 0) {
       return { text: `paseo-peers sees you in no git checkout yet.${declared}` };
     }
-    return { text: `${noteBody(view, now, false)}${declared}` };
+    return {
+      text: `${noteBody(view, now, { asChange: false, advice: "set-checkout-only" })}${declared}`,
+    };
   },
 });
 

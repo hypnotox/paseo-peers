@@ -62,6 +62,8 @@ export interface Peer {
   readonly title: string | null;
   readonly provider: string | null;
   readonly status: AgentStatus | null;
+  /** Running background work count from Paseo (0 without a snapshot). */
+  readonly backgroundCount: number;
   /** The Paseo parent, when the peer is a child agent of another agent. */
   readonly parent: { readonly id: string; readonly title: string | null } | null;
   /** Harness subagents of the peer seen in this checkout within the window. */
@@ -120,6 +122,8 @@ function effectiveSignals(world: World, agentId: string, own: readonly Signal[])
 /** Where one agent is active, with which of its instances, at `world.now`. */
 function presenceOf(world: World, agentId: string, own: readonly Signal[]): Map<string, Presence> {
   const presence = new Map<string, Presence>();
+  const info = world.agents?.get(agentId);
+  if (info?.status === "closed") return presence;
   const mark = (checkout: string, instance: string, at: number | null) => {
     let entry = presence.get(checkout);
     if (entry === undefined) {
@@ -138,15 +142,18 @@ function presenceOf(world: World, agentId: string, own: readonly Signal[]): Map<
     if (signal.at >= world.now - ACTIVE_WINDOW_MS)
       mark(signal.checkout, signal.instance, signal.at);
   }
-  if (!isBusy(world.agents?.get(agentId))) return presence;
+  if (!isBusy(info)) return presence;
 
   // A running agent stays where it last worked, however long its current call takes.
-  const newest = signals.reduce<Signal | undefined>(
-    (best, signal) => (best === undefined || signal.at > best.at ? signal : best),
-    undefined,
-  );
-  if (newest !== undefined) {
-    mark(newest.checkout, newest.instance, newest.at);
+  // Mark every signal tied at the newest timestamp so an override or simultaneous targets stay intact.
+  let maxAt = -Infinity;
+  for (const signal of signals) {
+    if (signal.at > maxAt) maxAt = signal.at;
+  }
+  if (maxAt !== -Infinity) {
+    for (const signal of signals) {
+      if (signal.at === maxAt) mark(signal.checkout, signal.instance, signal.at);
+    }
     return presence;
   }
   const home = world.homes.get(agentId);
@@ -176,9 +183,15 @@ function familyExclusions(world: World, self: string): Set<string> {
   return excluded;
 }
 
-/** The agent ids that may be peers: open agents, or without a snapshot, agents with signals. */
+/** The agent ids that may be peers: open (non-closed) agents, or without a snapshot, agents with signals. */
 function candidates(world: World): Set<string> {
-  if (world.agents !== undefined) return new Set(world.agents.keys());
+  if (world.agents !== undefined) {
+    const ids = new Set<string>();
+    for (const agent of world.agents.values()) {
+      if (agent.status !== "closed") ids.add(agent.id);
+    }
+    return ids;
+  }
   return new Set(world.signals.map((signal) => signal.agentId));
 }
 
@@ -226,6 +239,7 @@ export function peerView(world: World, self: string, current: string | undefined
         title: info?.title ?? null,
         provider: info?.provider ?? null,
         status: info?.status ?? null,
+        backgroundCount: info?.backgroundCount ?? 0,
         parent,
         subagents: entry.subagents.size,
         viaSubagentsOnly: !entry.main,

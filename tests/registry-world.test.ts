@@ -1,18 +1,35 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { isAlive, type ProcessRef, refOf } from "../server/proc.ts";
+import { noteForPrompt } from "../harness/core.ts";
+import { CheckoutCache, checkoutOf } from "../server/checkout.ts";
+import { harnessProcess, isAlive, type ProcessRef, refOf } from "../server/proc.ts";
 import {
+  forgetAgent,
+  forgetAnnounced,
+  pruneSignals,
+  readAnnounced,
+  readOverrides,
   readSignals,
   readSnapshot,
+  writeAnnounced,
   writeOverride,
   writeSignal,
   writeSnapshot,
 } from "../server/registry.ts";
 import { loadWorld } from "../server/world.ts";
-import { activeCheckouts } from "../shared/model.ts";
+import { activeCheckouts, peerView } from "../shared/model.ts";
 
 let dir: string;
 let repo: string;
@@ -167,5 +184,237 @@ describe("signal throttle with set_checkout", () => {
     writeSignal(record(t0));
     writeSignal(record(t0 + 1000));
     expect(readSignals()[0]?.at).toBe(t0);
+  });
+
+  it("does not skip rewrites when the harness process changes or the clock steps backward", () => {
+    const t0 = Date.now();
+    writeSignal({
+      agentId: "agent-a",
+      instance: "main",
+      checkout: repo,
+      kind: "cwd",
+      at: t0,
+      harness: "claude",
+      process: { pid: 111, start: "1" },
+      sessionId: "s1",
+    });
+    // A fast restart within 10 s updates the process ref immediately.
+    writeSignal({
+      agentId: "agent-a",
+      instance: "main",
+      checkout: repo,
+      kind: "cwd",
+      at: t0 + 1000,
+      harness: "claude",
+      process: { pid: 222, start: "2" },
+      sessionId: "s1",
+    });
+    expect(readSignals()[0]?.process).toEqual({ pid: 222, start: "2" });
+
+    // A backward clock jump (`at < mtimeMs`) is not suppressed.
+    writeSignal({
+      agentId: "agent-a",
+      instance: "main",
+      checkout: repo,
+      kind: "cwd",
+      at: t0 - 5000,
+      harness: "claude",
+      process: { pid: 222, start: "2" },
+      sessionId: "s1",
+    });
+    expect(readSignals()[0]?.at).toBe(t0 - 5000);
+  });
+});
+
+describe("proc, registry, world, and checkout cache edge cases", () => {
+  it("rejects zombies, avoids kill -0 fallback when /proc exists, and walks harness ancestors", () => {
+    const fakeProc = path.join(dir, "proc");
+    const writeProc = (pid: number, state: string, ppid: number, start: string, env = "") => {
+      const pdir = path.join(fakeProc, String(pid));
+      mkdirSync(pdir, { recursive: true });
+      const fields = [state, String(ppid), ...Array.from({ length: 17 }, () => "0"), start, "0"];
+      writeFileSync(path.join(pdir, "stat"), `${pid} (node) ${fields.join(" ")}\n`);
+      writeFileSync(path.join(pdir, "environ"), env);
+    };
+
+    writeProc(process.pid, "Z", 1, "555");
+    expect(refOf(process.pid, fakeProc)).toBeUndefined();
+    expect(isAlive({ pid: process.pid, start: "555" }, fakeProc)).toBe(false);
+
+    // Missing PID in existing /proc must NOT fall back to host kill -0.
+    const fakeProcEmpty = path.join(dir, "proc-empty");
+    mkdirSync(fakeProcEmpty, { recursive: true });
+    expect(isAlive({ pid: process.pid, start: "555" }, fakeProcEmpty)).toBe(false);
+
+    // Ancestor walk picks the topmost ancestor carrying PASEO_AGENT_ID=<id>.
+    const ancestorProc = path.join(dir, "proc-tree");
+    const writeTree = (pid: number, ppid: number, start: string, env: string) => {
+      const pdir = path.join(ancestorProc, String(pid));
+      mkdirSync(pdir, { recursive: true });
+      const fields = ["S", String(ppid), ...Array.from({ length: 17 }, () => "0"), start, "0"];
+      writeFileSync(path.join(pdir, "stat"), `${pid} (sh) ${fields.join(" ")}\n`);
+      writeFileSync(path.join(pdir, "environ"), env);
+    };
+    const topHarnessPid = 9001;
+    const daemonPid = 9000;
+    writeTree(process.ppid, topHarnessPid, "100", "FOO=1\0PASEO_AGENT_ID=ag-1\0");
+    writeTree(topHarnessPid, daemonPid, "90", "PASEO_AGENT_ID=ag-1\0");
+    writeTree(daemonPid, 1, "10", "OTHER=1\0");
+    expect(harnessProcess("ag-1", ancestorProc)).toEqual({ pid: topHarnessPid, start: "90" });
+  });
+
+  it("round-trips sanitized override agentIds, deletes lapsed overrides, prunes old signals, and forgets agents", () => {
+    const now = Date.now();
+    const specialId = "team/agent:1";
+    writeOverride(specialId, { checkout: worktree, setAt: now });
+    expect(readOverrides().get(specialId)).toEqual({ checkout: worktree, setAt: now });
+
+    // Removing the declared checkout causes loadWorld to clear the override permanently.
+    rmSync(worktree, { recursive: true, force: true });
+    const worldAfterDelete = loadWorld(now);
+    expect(worldAfterDelete.overrides.has(specialId)).toBe(false);
+    expect(readOverrides().has(specialId)).toBe(false);
+
+    // Prune drops old signals while keeping recent ones, and forgetAgent removes signals/overrides/notified.
+    writeSignal({
+      agentId: "a1",
+      instance: "main",
+      checkout: repo,
+      kind: "cwd",
+      at: now,
+      harness: "claude",
+      process: refOf(process.pid) ?? null,
+      sessionId: "s1",
+    });
+    writeSignal({
+      agentId: "a1",
+      instance: "sub-old",
+      checkout: repo,
+      kind: "cwd",
+      at: now,
+      harness: "claude",
+      process: refOf(process.pid) ?? null,
+      sessionId: "s1",
+    });
+    writeAnnounced("a1", { session: "s1", epoch: "0", key: `${repo}=b` });
+    expect(readAnnounced("a1", "s1")?.key).toBe(`${repo}=b`);
+
+    // Backdate sub-old signal file mtime.
+    const oldDir = path.join(dir, "state", "signals", "a1", "sub-old");
+    const [oldFile] = readdirSync(oldDir);
+    if (!oldFile) throw new Error("expected signal file");
+    const oldTime = new Date(now - 2 * 24 * 60 * 60_000);
+    utimesSync(path.join(oldDir, oldFile), oldTime, oldTime);
+    pruneSignals(now - 24 * 60 * 60_000);
+    expect(readSignals().map((s) => s.instance)).toEqual(["main"]);
+
+    forgetAnnounced("a1", "s1");
+    expect(readAnnounced("a1", "s1")).toBeUndefined();
+
+    writeOverride("a1", { checkout: repo, setAt: now });
+    writeAnnounced("a1", { session: "s1", epoch: "0", key: `${repo}=b` });
+    forgetAgent("a1");
+    expect(readSignals()).toEqual([]);
+    expect(readOverrides().has("a1")).toBe(false);
+    expect(readAnnounced("a1", "s1")).toBeUndefined();
+  });
+
+  it("keeps closed agents in world.agents for descendant exclusion and normalizes empty snapshot IDs", () => {
+    const now = Date.now();
+    const self = refOf(process.pid) ?? null;
+    writeSnapshot({
+      daemon: self,
+      updatedAt: now,
+      agents: [
+        {
+          id: "parent",
+          title: "Parent",
+          provider: "claude",
+          status: "idle",
+          backgroundCount: 0,
+          parentAgentId: "",
+          cwd: repo,
+          sessionId: "",
+          predecessor: "",
+        },
+        {
+          id: "mid",
+          title: "Mid",
+          provider: "claude",
+          status: "closed",
+          backgroundCount: 0,
+          parentAgentId: "parent",
+          cwd: repo,
+          sessionId: null,
+          predecessor: null,
+        },
+        {
+          id: "leaf",
+          title: "Leaf",
+          provider: "claude",
+          status: "running",
+          backgroundCount: 0,
+          parentAgentId: "mid",
+          cwd: repo,
+          sessionId: null,
+          predecessor: null,
+        },
+      ],
+    });
+    const world = loadWorld(now);
+    expect(world.agents?.get("parent")).toMatchObject({
+      parentAgentId: null,
+      sessionId: null,
+      predecessor: null,
+    });
+    expect(world.agents?.has("mid")).toBe(true);
+    expect(peerView(world, "parent", repo).peers.get(repo)).toEqual([]);
+  });
+
+  it("expires and bounds CheckoutCache entries", () => {
+    let clock = 1000;
+    const cache = new CheckoutCache({ ttlMs: 500, maxEntries: 2, now: () => clock });
+    const fresh = path.join(dir, "fresh-repo");
+    mkdirSync(fresh, { recursive: true });
+    expect(checkoutOf(fresh, cache)).toBeUndefined();
+
+    // Initializing .git is seen once the TTL expires.
+    mkdirSync(path.join(fresh, ".git"));
+    expect(checkoutOf(fresh, cache)).toBeUndefined();
+    clock += 600;
+    expect(checkoutOf(fresh, cache)).toBe(fresh);
+
+    // Nonexistent path climbs to nearest existing checkout.
+    expect(checkoutOf(path.join(repo, "not-yet", "file.ts"), cache)).toBe(repo);
+  });
+
+  it("skips rewriting notified/ on steady-state prompts with unchanged peers", () => {
+    const now = Date.now();
+    const self = refOf(process.pid) ?? null;
+    writeSignal({
+      agentId: "peer-1",
+      instance: "main",
+      checkout: repo,
+      kind: "cwd",
+      at: now,
+      harness: "claude",
+      process: self,
+      sessionId: "s-peer",
+    });
+    expect(noteForPrompt({ agentId: "me", cwd: repo, session: "s1", epoch: "0", now })).toContain(
+      "peer-1",
+    );
+    const notifiedDir = path.join(dir, "state", "notified", "me");
+    const [file] = readdirSync(notifiedDir);
+    if (!file) throw new Error("expected notified file");
+    const full = path.join(notifiedDir, file);
+    const oldTime = new Date(now - 60_000);
+    utimesSync(full, oldTime, oldTime);
+
+    expect(
+      noteForPrompt({ agentId: "me", cwd: repo, session: "s1", epoch: "0", now: now + 1000 }),
+    ).toBeUndefined();
+    expect(Math.trunc(statSync(full).mtimeMs)).toBe(Math.trunc(oldTime.getTime()));
+    expect(readAnnounced("me", "s1")).toEqual({ session: "s1", epoch: "0", key: `${repo}=peer-1` });
   });
 });

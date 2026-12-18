@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 /**
  * A process identity: its PID and, where `/proc` is readable, its start time
@@ -9,27 +9,29 @@ export interface ProcessRef {
   readonly start: string | null;
 }
 
-/** Field 22 of `/proc/<pid>/stat` (start time), or undefined when the process is gone or not on Linux. */
-function processStart(pid: number, procRoot = "/proc"): string | undefined {
+interface ProcStat {
+  readonly state: string;
+  readonly ppid: number;
+  readonly start: string;
+}
+
+function isDeadState(state: string): boolean {
+  return state === "Z" || state === "X";
+}
+
+/** Parses state (field 3), ppid (field 4) and start time (field 22) from `/proc/<pid>/stat`. */
+function readProcStat(pid: number, procRoot = "/proc"): ProcStat | undefined {
   try {
     const stat = readFileSync(`${procRoot}/${pid}/stat`, "utf8");
     // The command name (field 2) may hold spaces and parentheses; fields resume after the last ')'.
     const close = stat.lastIndexOf(")");
     if (close < 0) return undefined;
     const rest = stat.slice(close + 2).split(" ");
-    return rest[19]?.trim() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function parentOf(pid: number, procRoot = "/proc"): number | undefined {
-  try {
-    const stat = readFileSync(`${procRoot}/${pid}/stat`, "utf8");
-    const close = stat.lastIndexOf(")");
-    if (close < 0) return undefined;
-    const ppid = Number(stat.slice(close + 2).split(" ")[1]);
-    return Number.isInteger(ppid) && ppid > 0 ? ppid : undefined;
+    const state = rest[0]?.trim();
+    const ppid = Number(rest[1]);
+    const start = rest[19]?.trim();
+    if (!state || !Number.isInteger(ppid) || ppid < 0 || !start) return undefined;
+    return { state, ppid, start };
   } catch {
     return undefined;
   }
@@ -59,8 +61,9 @@ function pidExists(pid: number): boolean {
  */
 export function refOf(pid: number, procRoot = "/proc"): ProcessRef | undefined {
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  const start = processStart(pid, procRoot);
-  if (start !== undefined) return { pid, start };
+  const stat = readProcStat(pid, procRoot);
+  if (stat !== undefined) return isDeadState(stat.state) ? undefined : { pid, start: stat.start };
+  if (existsSync(procRoot)) return undefined;
   return pidExists(pid) ? { pid, start: null } : undefined;
 }
 
@@ -77,19 +80,23 @@ export function harnessProcess(agentId: string, procRoot = "/proc"): ProcessRef 
   for (let depth = 0; depth < 16 && pid > 1; depth++) {
     if (!hasEnv(pid, entry, procRoot)) break;
     found = pid;
-    const parent = parentOf(pid, procRoot);
-    if (parent === undefined) break;
+    const parent = readProcStat(pid, procRoot)?.ppid;
+    if (parent === undefined || parent <= 0) break;
     pid = parent;
   }
-  return refOf(found ?? process.ppid, procRoot);
+  if (found !== undefined) return refOf(found, procRoot);
+  // Never attribute signals to PID 1 if an async hook was reparented after the harness died.
+  return process.ppid > 1 ? refOf(process.ppid, procRoot) : undefined;
 }
 
 /** True while the process still runs, judged by PID and start time where `/proc` exists, else `kill -0`. */
 export function isAlive(ref: ProcessRef, procRoot = "/proc"): boolean {
   if (!Number.isInteger(ref.pid) || ref.pid <= 0) return false;
-  if (ref.start !== null) {
-    const start = processStart(ref.pid, procRoot);
-    if (start !== undefined) return start === ref.start;
+  const stat = readProcStat(ref.pid, procRoot);
+  if (stat !== undefined) {
+    if (isDeadState(stat.state)) return false;
+    return ref.start === null || stat.start === ref.start;
   }
+  if (ref.start !== null && existsSync(procRoot)) return false;
   return pidExists(ref.pid);
 }

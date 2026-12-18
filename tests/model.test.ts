@@ -188,11 +188,57 @@ describe("peers", () => {
     expect(peerIds(w, "a")).toEqual({ [ROOT]: ["b"] });
   });
 
-  it("excludes closed agents and, without a snapshot, uses whatever signals are passed", () => {
-    const w = world([agent("a")], [signal("a", ROOT, 0), signal("gone", ROOT, 0)]);
-    expect(peerIds(w, "a")).toEqual({ [ROOT]: [] });
+  it("excludes closed agents, keeps closed intermediate parents and parent titles, and keeps busy overrides on ties", () => {
+    const w = world(
+      [
+        agent("a"),
+        agent("closed-peer", { status: "closed" }),
+        agent("parent"),
+        agent("closed-child", { parentAgentId: "parent", status: "closed", title: "Middle" }),
+        agent("grandchild", { parentAgentId: "closed-child", status: "running" }),
+      ],
+      [
+        signal("a", ROOT, 0),
+        signal("closed-peer", ROOT, 0),
+        signal("parent", ROOT, 0),
+        signal("closed-child", ROOT, 0),
+        signal("grandchild", ROOT, 0),
+      ],
+    );
+    expect(activeCheckouts(w, "closed-peer")).toEqual([]);
+    expect(peerIds(w, "a")).toEqual({ [ROOT]: ["grandchild", "parent"] });
+    // Closed intermediate child still links grandchild to parent for family exclusions and parent titles.
+    expect(peerIds(w, "parent")).toEqual({ [ROOT]: ["a"] });
+    expect(
+      peerView(w, "a", ROOT)
+        .peers.get(ROOT)
+        ?.find((p) => p.agentId === "grandchild")?.parent,
+    ).toEqual({ id: "closed-child", title: "Middle" });
+
+    // Without a snapshot, whatever live signals are passed count.
     const bare = world(undefined, [signal("a", ROOT, 0), signal("b", ROOT, 0)]);
     expect(peerIds(bare, "a")).toEqual({ [ROOT]: ["b"] });
+
+    // Busy agent past 5 minutes with a post-override target keeps BOTH the target and declared override.
+    const old = ACTIVE_WINDOW_MS + 10_000;
+    const busyTie = world(
+      [agent("a", { cwd: WT }), agent("b", { status: "running" })],
+      [signal("a", WT, 0), signal("b", ROOT, old, { kind: "target" })],
+      [["b", { checkout: WT, setAt: NOW - old - 5000 }]],
+    );
+    expect(activeCheckouts(busyTie, "b").sort()).toEqual([ROOT, WT].sort());
+    expect(peerIds(busyTie, "a", WT)).toEqual({ [WT]: ["b"] });
+
+    // Busy agent past 5 minutes with simultaneous targets in two checkouts keeps both.
+    const multiTarget = world(
+      [agent("a"), agent("b", { status: "running" })],
+      [
+        signal("a", ROOT, 0),
+        signal("b", ROOT, old, { kind: "target" }),
+        signal("b", WT, old, { kind: "target" }),
+      ],
+    );
+    expect(activeCheckouts(multiTarget, "b").sort()).toEqual([ROOT, WT].sort());
   });
 });
 
@@ -227,8 +273,25 @@ describe("announce", () => {
   it("keys only on peer ids per checkout", () => {
     expect(viewKey(two)).toBe(`${ROOT}=b`);
     expect(viewKey(alone)).toBe("");
-    expect(noteBody(alone, NOW, false)).toBe(
+    expect(noteBody(alone, NOW, { asChange: false })).toBe(
       `No other Paseo agents are active in your checkout (${ROOT}).`,
     );
+  });
+
+  it("omits tool names in plugin-less notes and reports background work", () => {
+    const bgView = peerView(
+      world([agent("a"), agent("bg", { backgroundCount: 1 })], [signal("a", ROOT, 0)]),
+      "a",
+      ROOT,
+    );
+    const withoutTools = announce(bgView, undefined, "s1", "0", NOW, "without-tools");
+    expect(withoutTools.note).toContain("background work");
+    expect(withoutTools.note).toContain("resetting");
+    expect(withoutTools.note).not.toContain("checkout_peers");
+    expect(withoutTools.note).not.toContain("set_checkout");
+
+    const selfTool = noteBody(two, NOW, { asChange: false, advice: "set-checkout-only" });
+    expect(selfTool).not.toContain("`checkout_peers`");
+    expect(selfTool).toContain("`set_checkout`");
   });
 });

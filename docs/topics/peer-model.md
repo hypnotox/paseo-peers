@@ -23,9 +23,9 @@ The architecture is in [the plugin/hooks decision](../decisions/plugin-snapshot-
 
 | File | Writer | Content |
 |---|---|---|
-| `signals/<agent>/<instance>/<hash>.json` | hooks | One instance (`main` or a subagent id) seen in one checkout: `kind` (`cwd` or `target`), `at`, harness, harness process `{ pid, start }` (`start` is `null` without `/proc`), session id. One file per agent, instance, kind and checkout, so parallel hooks never lose each other's writes. Rewrites within 10 s are skipped unless a `target` signal crosses an active override's `setAt`. |
-| `agents.json` | plugin | Open agents (title, provider, status, background count, parent, cwd, harness session id, handoff predecessor) and the plugin process `{ pid, start }`. |
-| `overrides/<agent>.json` | `set_checkout` | `{ checkout, setAt }`. |
+| `signals/<agent>/<instance>/<hash>.json` | hooks | One instance (`main` or a subagent id) seen in one checkout: `kind` (`cwd` or `target`), `at`, harness, harness process `{ pid, start }` (`start` is `null` without `/proc`), session id. One file per agent, instance, kind and checkout, so parallel hooks never lose each other's writes. Rewrites within 10 s are skipped unless the harness process changed, the clock stepped backward, or a `target` signal crosses an active override's `setAt`. |
+| `agents.json` | plugin | Non-archived agents including `closed` (title, provider, status, running background count, parent, cwd, harness session id, handoff predecessor) and the plugin process `{ pid, start }`. |
+| `overrides/<agent>.json` | `set_checkout` | `{ agentId, checkout, setAt }`. |
 | `notified/<agent>/<hash>.json` | hooks | `{ session, epoch, key }`: what the agent was last told, one file per harness session, so a nested session that inherits `PASEO_AGENT_ID` (a `claude -p` run from the agent's shell) keeps its own. |
 
 The plugin deletes an agent's files on Paseo's `agent.archive.after` (never on close: Paseo closes idle runtimes after 60 minutes and the agent stays resumable; and not on a `remove` update, which Paseo also sends for agents that only stopped matching the subscription), and prunes signals older than a day. A declaration whose checkout no longer exists is deleted by the next reader, so a recreated path does not revive it. Files of agents archived while the plugin was not running stay behind (a few small files each).
@@ -39,8 +39,8 @@ The plugin deletes an agent's files on Paseo's `agent.archive.after` (never on c
 
 ## Model (`shared/model.ts`)
 
-- **Liveness:** with a snapshot whose plugin process still runs, Paseo decides which agents are open (closed agents and their signals are dropped). Without one, a signal counts only while its harness process runs (`/proc/<pid>/stat` start time guards against PID reuse; without `/proc`, process refs record `start: null` and fall back to `kill -0`).
-- **Active checkouts:** checkouts with a signal in the last 5 minutes; if the agent is running or has background work, also the checkout of its newest signal; if it has none yet, its home (checkout of Paseo's cwd).
+- **Liveness:** with a snapshot whose plugin process still runs, Paseo decides which agents exist (`shared/model.ts` excludes `closed` agents from peer candidacy while keeping them in `world.agents` for descendant chains and parent titles). Without one, a signal counts only while its harness process runs (`/proc/<pid>/stat` start time and non-zombie state guard against PID reuse; without `/proc`, process refs record `start: null` and fall back to `kill -0`).
+- **Active checkouts:** checkouts with a signal in the last 5 minutes; if the agent is running or has running background work, also every checkout tied at its newest signal; if it has none yet, its home (checkout of Paseo's cwd).
 - **Override:** while set, `cwd` signals elsewhere are ignored, `target` signals elsewhere count only after `setAt`, and the declared checkout counts as signalled at `setAt` or the newest later signal. An override whose checkout no longer exists is ignored (`server/world.ts`).
 - **Peers of A:** active agents in A's checkouts (plus its current one) except A, its Paseo descendants, and the agent it replaced through a paseo-continuity handoff. Parents and siblings are peers; a child of another agent shows its parent; harness subagents roll up into a count, or "via N subagents" when only they put the agent there.
 - **Harness process of a command hook:** the topmost ancestor whose environment holds `PASEO_AGENT_ID=<id>`, because the hook's parent may be a shell that did not exec (fish under Codex's `$SHELL -lc`).

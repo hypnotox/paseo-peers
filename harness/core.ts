@@ -1,4 +1,4 @@
-import { checkoutOf, resolveAgainst } from "../server/checkout.ts";
+import { checkoutOf, type PathCheckoutCache, resolveAgainst } from "../server/checkout.ts";
 import type { ProcessRef } from "../server/proc.ts";
 import { readAnnounced, writeAnnounced, writeSignal } from "../server/registry.ts";
 import { loadWorld } from "../server/world.ts";
@@ -25,7 +25,7 @@ export interface ToolCall {
   readonly process: ProcessRef | null;
   readonly now: number;
   /** Memoizes path lookups in long-lived integrations. */
-  readonly cache?: Map<string, string | undefined>;
+  readonly cache?: PathCheckoutCache;
 }
 
 /** Records the checkouts a tool call touched. Never throws. */
@@ -92,16 +92,24 @@ export function prepareNoteForPrompt(prompt: Prompt): PromptNote {
     const world = loadWorld(prompt.now);
     const current = prompt.cwd ? checkoutOf(prompt.cwd) : undefined;
     const view = peerView(world, prompt.agentId, current);
+    const previous = readAnnounced(prompt.agentId, prompt.session);
     const { note, next } = announce(
       view,
-      readAnnounced(prompt.agentId, prompt.session),
+      previous,
       prompt.session,
       prompt.epoch,
       prompt.now,
+      world.agents !== undefined ? "full" : "without-tools",
     );
+    const unchanged =
+      previous !== undefined &&
+      previous.session === next.session &&
+      previous.epoch === next.epoch &&
+      previous.key === next.key;
     return {
       note,
       commit: () => {
+        if (unchanged) return;
         try {
           writeAnnounced(prompt.agentId, next);
         } catch (error) {

@@ -7,7 +7,7 @@ Tells each [Paseo](https://paseo.sh) agent which other Paseo agents are active i
 Other Paseo agents active in /home/me/Projects/app:
 - "Fix flaky tests" (codex, agent 1a2b3c4, running; 2 subagents active here)
 - "Docs pass" (antigravity, agent 9f8e7d6, child of "Release prep" (5e6f7a8), last active 3m ago)
-Coordinate with them before committing, merging, stashing, rebasing or switching branches. `checkout_peers` shows the current list; `set_checkout` declares a checkout your tool calls do not show.
+Before committing, merging, stashing, rebasing, resetting or switching branches, make sure you do not disturb their work. `checkout_peers` shows the current list; `set_checkout` declares a checkout your tool calls do not show.
 </inserted-context>
 ```
 
