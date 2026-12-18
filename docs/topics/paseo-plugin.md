@@ -33,4 +33,5 @@ Paseo accepts only `index.server.ts` and modules under `server/`, `client/` and 
 - `checkout_peers()`: the calling agent's peers per checkout, from the same model as the note, plus its declaration.
 - `set_checkout({ path })` resolves the path against the agent's cwd (requiring an absolute path if `cwd` is empty), requires an existing path inside git, and stores its checkout; `set_checkout({ clear: true })` removes it; passing both `path` and `clear: true` errors.
 - Both are auto-approved through `agent.permission.before` via `request.mcp` (`server === "paseo"`, Paseo >= 0.21) and `omp`'s `OMP select` question (`server/permissions.ts`).
-- `appendSystemPrompt` adds `shared/guidance.ts` on interactive opens. No env keys are added: any key outside `PASEO_*` gives each OpenCode agent a dedicated server.
+- On interactive opens, `appendSystemPrompt` adds `shared/guidance.ts`. The system prompt, notes and `checkout_peers` replies share `PEER_ADVICE` in `shared/note.ts` so they agree on when coordination is needed.
+- The plugin adds no environment keys. Any key outside `PASEO_*` gives each OpenCode agent a dedicated server.

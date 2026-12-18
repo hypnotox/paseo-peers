@@ -7,7 +7,9 @@ Tells each [Paseo](https://paseo.sh) agent which other Paseo agents are active i
 Other Paseo agents active in /home/me/Projects/app:
 - "Fix flaky tests" (codex, agent 1a2b3c4, running; 2 subagents active here)
 - "Docs pass" (antigravity, agent 9f8e7d6, child of "Release prep" (5e6f7a8), last active 3m ago)
-Before committing, merging, stashing, rebasing, resetting or switching branches, make sure you do not disturb their work. `checkout_peers` shows the current list; `set_checkout` declares a checkout your tool calls do not show.
+Commits need no coordination when they include only your changes and leave others' staging intact.
+Coordinate only if you could disrupt others' work, for example by editing the same lines, merging, stashing, rebasing, resetting or switching branches.
+Use `checkout_peers` if unsure who's active. `set_checkout` declares a checkout your tool calls do not show.
 </inserted-context>
 ```
 

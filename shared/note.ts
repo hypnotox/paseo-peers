@@ -5,18 +5,18 @@ function insertedContext(body: string): string {
   return `<inserted-context source="paseo-peers">\n${body}\n</inserted-context>`;
 }
 
-const BASE_ADVICE =
-  "Before committing, merging, stashing, rebasing, resetting or switching branches, make sure you do not disturb their work.";
-const BOTH_TOOLS =
-  " `checkout_peers` shows the current list; `set_checkout` declares a checkout your tool calls do not show.";
-const SET_CHECKOUT_ONLY = " `set_checkout` declares a checkout your tool calls do not show.";
+export const PEER_ADVICE =
+  "Commits need no coordination when they include only your changes and leave others' staging intact.\n" +
+  "Coordinate only if you could disrupt others' work, for example by editing the same lines, merging, stashing, rebasing, resetting or switching branches.";
+export const PEER_LOOKUP = "Use `checkout_peers` if unsure who's active.";
+const SET_CHECKOUT_ONLY = "`set_checkout` declares a checkout your tool calls do not show.";
+const BOTH_TOOLS = `${PEER_LOOKUP} ${SET_CHECKOUT_ONLY}`;
 
 export type AdviceMode = "full" | "without-tools" | "set-checkout-only";
 
 function adviceFor(mode: AdviceMode): string {
-  if (mode === "without-tools") return BASE_ADVICE;
-  if (mode === "set-checkout-only") return BASE_ADVICE + SET_CHECKOUT_ONLY;
-  return BASE_ADVICE + BOTH_TOOLS;
+  if (mode === "without-tools") return PEER_ADVICE;
+  return `${PEER_ADVICE}\n${mode === "set-checkout-only" ? SET_CHECKOUT_ONLY : BOTH_TOOLS}`;
 }
 
 function shortId(id: string): string {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SYSTEM_GUIDANCE } from "../shared/guidance.ts";
 import {
   ACTIVE_WINDOW_MS,
   type AgentInfo,
@@ -8,7 +9,7 @@ import {
   type Signal,
   type World,
 } from "../shared/model.ts";
-import { announce, noteBody, viewKey } from "../shared/note.ts";
+import { announce, noteBody, PEER_ADVICE, viewKey } from "../shared/note.ts";
 
 const NOW = 1_000_000_000;
 const ROOT = "/p/repo";
@@ -276,6 +277,13 @@ describe("announce", () => {
     expect(noteBody(alone, NOW, { asChange: false })).toBe(
       `No other Paseo agents are active in your checkout (${ROOT}).`,
     );
+  });
+
+  it("shares the same coordination rule across session guidance, notes and tool replies", () => {
+    expect(SYSTEM_GUIDANCE).toContain(PEER_ADVICE);
+    for (const advice of ["full", "without-tools", "set-checkout-only"] as const) {
+      expect(noteBody(two, NOW, { advice })).toContain(PEER_ADVICE);
+    }
   });
 
   it("omits tool names in plugin-less notes and reports background work", () => {

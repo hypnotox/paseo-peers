@@ -15,8 +15,8 @@ export const checkoutPeersTool = defineAgentTool({
   name: CHECKOUT_PEERS,
   title: "Checkout peers",
   description:
-    "Lists the other Paseo agents active in the git checkouts you work in (running, with running background work, or active in the last 5 minutes), " +
-    "so you avoid disturbing their work before committing, merging, stashing, rebasing, resetting or switching branches.",
+    "Lists other Paseo agents active in your git checkouts. " +
+    "Includes running agents, those with background work and those active in the last 5 minutes.",
   input: z.object({}),
   execute: (_input, { agent }) => {
     const now = Date.now();

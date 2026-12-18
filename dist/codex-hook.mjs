@@ -925,13 +925,14 @@ function insertedContext(body) {
 ${body}
 </inserted-context>`;
 }
-var BASE_ADVICE = "Before committing, merging, stashing, rebasing, resetting or switching branches, make sure you do not disturb their work.";
-var BOTH_TOOLS = " `checkout_peers` shows the current list; `set_checkout` declares a checkout your tool calls do not show.";
-var SET_CHECKOUT_ONLY = " `set_checkout` declares a checkout your tool calls do not show.";
+var PEER_ADVICE = "Commits need no coordination when they include only your changes and leave others' staging intact.\nCoordinate only if you could disrupt others' work, for example by editing the same lines, merging, stashing, rebasing, resetting or switching branches.";
+var PEER_LOOKUP = "Use `checkout_peers` if unsure who's active.";
+var SET_CHECKOUT_ONLY = "`set_checkout` declares a checkout your tool calls do not show.";
+var BOTH_TOOLS = `${PEER_LOOKUP} ${SET_CHECKOUT_ONLY}`;
 function adviceFor(mode) {
-  if (mode === "without-tools") return BASE_ADVICE;
-  if (mode === "set-checkout-only") return BASE_ADVICE + SET_CHECKOUT_ONLY;
-  return BASE_ADVICE + BOTH_TOOLS;
+  if (mode === "without-tools") return PEER_ADVICE;
+  return `${PEER_ADVICE}
+${mode === "set-checkout-only" ? SET_CHECKOUT_ONLY : BOTH_TOOLS}`;
 }
 function shortId(id) {
   return id.slice(0, 7);
