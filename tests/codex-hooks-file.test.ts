@@ -71,6 +71,7 @@ describe("withPeersHooks", () => {
     expect(withPeersHooks(installed, SCRIPT, COMMAND)).toEqual({
       document: installed,
       changed: [],
+      actions: { PostToolUse: "kept", UserPromptSubmit: "kept" },
     });
 
     const outdated = {
@@ -125,7 +126,11 @@ describe("withoutPeersHooks", () => {
     ]);
 
     const second = withPeersHooks(first.document, quotedScript, quotedCommand);
-    expect(second).toEqual({ document: first.document, changed: [] });
+    expect(second).toEqual({
+      document: first.document,
+      changed: [],
+      actions: { PostToolUse: "kept", UserPromptSubmit: "kept" },
+    });
     expect(withoutPeersHooks(first.document, quotedScript)).toEqual(EXISTING);
   });
 

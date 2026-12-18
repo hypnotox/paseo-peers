@@ -1,6 +1,6 @@
 // A JSON-RPC client for `codex app-server`, adapted from paseo-continuity's Codex installer.
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { createInterface } from "node:readline";
+import { createInterface, type Interface } from "node:readline";
 import { isRecord } from "../stdin.ts";
 
 /** One hook as Codex's `hooks/list` reports it. */
@@ -12,7 +12,14 @@ export interface ListedHook {
   readonly trustStatus: string;
 }
 
+export interface StartOptions {
+  readonly command?: string;
+  readonly args?: readonly string[];
+  readonly timeoutMs?: number;
+}
+
 const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_STDERR_BYTES = 4096;
 
 /**
  * A session with `codex app-server` over stdio, so hooks are listed and trust
@@ -21,31 +28,62 @@ const REQUEST_TIMEOUT_MS = 30_000;
  */
 export class CodexAppServer {
   readonly #process: ChildProcessWithoutNullStreams;
+  readonly #readline: Interface;
+  readonly #timeoutMs: number;
   readonly #pending = new Map<number, (message: Record<string, unknown>) => void>();
   #nextId = 0;
   #exited: Error | undefined;
+  #stderr = "";
 
-  private constructor(child: ChildProcessWithoutNullStreams) {
+  private constructor(child: ChildProcessWithoutNullStreams, timeoutMs: number) {
     this.#process = child;
-    createInterface({ input: child.stdout }).on("line", (line) => this.#receive(line));
+    this.#timeoutMs = timeoutMs;
+    this.#readline = createInterface({ input: child.stdout });
+    this.#readline.on("line", (line) => this.#receive(line));
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      this.#stderr += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (this.#stderr.length > MAX_STDERR_BYTES) {
+        this.#stderr = this.#stderr.slice(-MAX_STDERR_BYTES);
+      }
+    });
     const fail = (error: Error) => {
-      this.#exited = error;
-      for (const resolve of this.#pending.values()) resolve({ error: { message: error.message } });
+      const detailed = this.#withStderr(error);
+      this.#exited ??= detailed;
+      for (const resolve of this.#pending.values()) {
+        resolve({ error: { message: this.#exited.message } });
+      }
       this.#pending.clear();
     };
     child.on("error", fail);
     child.stdin.on("error", fail);
-    child.on("exit", (code) => fail(new Error(`codex app-server exited with code ${code}`)));
+    child.on("exit", (code, signal) => {
+      const reason = code !== null ? `code ${code}` : `signal ${signal ?? "unknown"}`;
+      fail(new Error(`codex app-server exited with ${reason}`));
+    });
   }
 
-  static async start(env: NodeJS.ProcessEnv): Promise<CodexAppServer> {
-    const server = new CodexAppServer(spawn("codex", ["app-server"], { env }));
-    await server.request("initialize", {
-      clientInfo: { name: "paseo-peers", version: "0" },
-      capabilities: { experimentalApi: true },
-    });
-    server.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`);
-    return server;
+  static async start(env: NodeJS.ProcessEnv, options: StartOptions = {}): Promise<CodexAppServer> {
+    const child = options.command
+      ? spawn(options.command, [...(options.args ?? [])], { env })
+      : spawn("codex", ["app-server"], { env });
+    const server = new CodexAppServer(child, options.timeoutMs ?? REQUEST_TIMEOUT_MS);
+    try {
+      await server.request("initialize", {
+        clientInfo: { name: "paseo-peers", version: "0" },
+        capabilities: { experimentalApi: true },
+      });
+      server.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`);
+      return server;
+    } catch (error) {
+      server.close();
+      throw error;
+    }
+  }
+
+  #withStderr(error: Error): Error {
+    const tail = this.#stderr.trim();
+    if (!tail || error.message.includes(tail)) return error;
+    return new Error(`${error.message}\n${tail}`);
   }
 
   #receive(line: string): void {
@@ -65,10 +103,10 @@ export class CodexAppServer {
     if (this.#exited !== undefined) throw this.#exited;
     const id = this.#nextId++;
     const reply = await new Promise<Record<string, unknown>>((resolve) => {
-      const timer = setTimeout(
-        () => resolve({ error: { message: "no reply in time" } }),
-        REQUEST_TIMEOUT_MS,
-      );
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        resolve({ error: { message: "no reply in time" } });
+      }, this.#timeoutMs);
       this.#pending.set(id, (message) => {
         clearTimeout(timer);
         resolve(message);
@@ -76,7 +114,9 @@ export class CodexAppServer {
       this.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
     if (isRecord(reply.error)) {
-      throw new Error(`codex app-server ${method}: ${String(reply.error.message)}`);
+      throw this.#withStderr(
+        new Error(`codex app-server ${method}: ${String(reply.error.message)}`),
+      );
     }
     return reply.result;
   }
@@ -125,6 +165,7 @@ export class CodexAppServer {
   }
 
   close(): void {
+    this.#readline.close();
     this.#process.kill();
   }
 }

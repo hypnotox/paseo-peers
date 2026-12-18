@@ -2,7 +2,16 @@
 
 // harness/codex/install.ts
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  writeFile
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface as createInterface2 } from "node:readline/promises";
@@ -17,32 +26,62 @@ function isRecord(value) {
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 var REQUEST_TIMEOUT_MS = 3e4;
+var MAX_STDERR_BYTES = 4096;
 var CodexAppServer = class _CodexAppServer {
   #process;
+  #readline;
+  #timeoutMs;
   #pending = /* @__PURE__ */ new Map();
   #nextId = 0;
   #exited;
-  constructor(child) {
+  #stderr = "";
+  constructor(child, timeoutMs) {
     this.#process = child;
-    createInterface({ input: child.stdout }).on("line", (line) => this.#receive(line));
+    this.#timeoutMs = timeoutMs;
+    this.#readline = createInterface({ input: child.stdout });
+    this.#readline.on("line", (line) => this.#receive(line));
+    child.stderr.on("data", (chunk) => {
+      this.#stderr += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (this.#stderr.length > MAX_STDERR_BYTES) {
+        this.#stderr = this.#stderr.slice(-MAX_STDERR_BYTES);
+      }
+    });
     const fail = (error) => {
-      this.#exited = error;
-      for (const resolve of this.#pending.values()) resolve({ error: { message: error.message } });
+      const detailed = this.#withStderr(error);
+      this.#exited ??= detailed;
+      for (const resolve of this.#pending.values()) {
+        resolve({ error: { message: this.#exited.message } });
+      }
       this.#pending.clear();
     };
     child.on("error", fail);
     child.stdin.on("error", fail);
-    child.on("exit", (code) => fail(new Error(`codex app-server exited with code ${code}`)));
-  }
-  static async start(env) {
-    const server = new _CodexAppServer(spawn("codex", ["app-server"], { env }));
-    await server.request("initialize", {
-      clientInfo: { name: "paseo-peers", version: "0" },
-      capabilities: { experimentalApi: true }
+    child.on("exit", (code, signal) => {
+      const reason = code !== null ? `code ${code}` : `signal ${signal ?? "unknown"}`;
+      fail(new Error(`codex app-server exited with ${reason}`));
     });
-    server.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}
+  }
+  static async start(env, options = {}) {
+    const child = options.command ? spawn(options.command, [...options.args ?? []], { env }) : spawn("codex", ["app-server"], { env });
+    const server = new _CodexAppServer(child, options.timeoutMs ?? REQUEST_TIMEOUT_MS);
+    try {
+      await server.request("initialize", {
+        clientInfo: { name: "paseo-peers", version: "0" },
+        capabilities: { experimentalApi: true }
+      });
+      server.#process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}
 `);
-    return server;
+      return server;
+    } catch (error) {
+      server.close();
+      throw error;
+    }
+  }
+  #withStderr(error) {
+    const tail = this.#stderr.trim();
+    if (!tail || error.message.includes(tail)) return error;
+    return new Error(`${error.message}
+${tail}`);
   }
   #receive(line) {
     let message;
@@ -59,10 +98,10 @@ var CodexAppServer = class _CodexAppServer {
     if (this.#exited !== void 0) throw this.#exited;
     const id = this.#nextId++;
     const reply = await new Promise((resolve) => {
-      const timer = setTimeout(
-        () => resolve({ error: { message: "no reply in time" } }),
-        REQUEST_TIMEOUT_MS
-      );
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        resolve({ error: { message: "no reply in time" } });
+      }, this.#timeoutMs);
       this.#pending.set(id, (message) => {
         clearTimeout(timer);
         resolve(message);
@@ -71,7 +110,9 @@ var CodexAppServer = class _CodexAppServer {
 `);
     });
     if (isRecord(reply.error)) {
-      throw new Error(`codex app-server ${method}: ${String(reply.error.message)}`);
+      throw this.#withStderr(
+        new Error(`codex app-server ${method}: ${String(reply.error.message)}`)
+      );
     }
     return reply.result;
   }
@@ -116,6 +157,7 @@ var CodexAppServer = class _CodexAppServer {
     });
   }
   close() {
+    this.#readline.close();
     this.#process.kill();
   }
 };
@@ -421,7 +463,7 @@ function withHandler(groups, scriptPath, handler) {
   const index = groups.findIndex(
     (group2) => handlersOf(group2).some((hook) => runsScript(hook, scriptPath))
   );
-  if (index === -1) return { groups: [...groups, { hooks: [handler] }], changed: true };
+  if (index === -1) return { groups: [...groups, { hooks: [handler] }], action: "added" };
   const group = groups[index];
   const handlers = [...handlersOf(group)];
   const position = handlers.findIndex((hook) => runsScript(hook, scriptPath));
@@ -429,18 +471,20 @@ function withHandler(groups, scriptPath, handler) {
   handlers[position] = handler;
   return {
     groups: groups.map((entry, at) => at === index ? { ...group, hooks: handlers } : entry),
-    changed
+    action: changed ? "updated" : "kept"
   };
 }
 function withPeersHooks(document, scriptPath, command) {
   let result = document;
   const changed = [];
+  const actions = {};
   for (const event of HOOK_EVENTS) {
     const update = withHandler(groupsOf(result, event), scriptPath, peersHandler(command));
     result = withGroups(result, event, update.groups);
-    if (update.changed) changed.push(event);
+    actions[event] = update.action;
+    if (update.action !== "kept") changed.push(event);
   }
-  return { document: result, changed };
+  return { document: result, changed, actions };
 }
 function withoutPeersHooks(document, scriptPath) {
   let result = document;
@@ -457,6 +501,10 @@ function withoutPeersHooks(document, scriptPath) {
 
 // harness/codex/install.ts
 var BUNDLED_HOOK = fileURLToPath(new URL("./codex-hook.mjs", import.meta.url));
+var EVENT_KEY_SEGMENT = {
+  PostToolUse: ":post_tool_use:",
+  UserPromptSubmit: ":user_prompt_submit:"
+};
 function codexHome() {
   return path.resolve(process.env.CODEX_HOME || path.join(homedir(), ".codex"));
 }
@@ -475,8 +523,23 @@ async function readHooksFile(file) {
   if (!isRecord(document)) throw new Error(`${file} does not hold a JSON object`);
   return document;
 }
+async function resolveWriteTarget(link) {
+  try {
+    return await realpath(link);
+  } catch {
+    try {
+      const stat = await lstat(link);
+      if (stat.isSymbolicLink()) {
+        const target = await readlink(link);
+        return path.resolve(path.dirname(link), target);
+      }
+    } catch {
+    }
+    return link;
+  }
+}
 async function writeAtomically(link, content) {
-  const file = await realpath(link).catch(() => link);
+  const file = await resolveWriteTarget(link);
   await mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   await writeFile(temporary, content);
@@ -488,9 +551,12 @@ async function confirm(question, assumeYes) {
     throw new Error("confirmation needs a terminal; rerun with --yes to approve these changes");
   }
   const prompt = createInterface2({ input: process.stdin, output: process.stdout });
-  const answer = await prompt.question(`${question} [y/N] `);
-  prompt.close();
-  return /^y(es)?$/i.test(answer.trim());
+  try {
+    const answer = await prompt.question(`${question} [y/N] `);
+    return /^y(es)?$/i.test(answer.trim());
+  } finally {
+    prompt.close();
+  }
 }
 async function withAppServer(task) {
   const server = await CodexAppServer.start(process.env);
@@ -499,6 +565,15 @@ async function withAppServer(task) {
   } finally {
     server.close();
   }
+}
+function previewEventLine(event, action, command, hooksFile) {
+  if (action === "added") {
+    return `- add a ${event} hook running \`${command}\` to ${hooksFile}, after any existing ones`;
+  }
+  if (action === "updated") {
+    return `- update its ${event} hook in ${hooksFile} in place to run \`${command}\``;
+  }
+  return `- keep its ${event} hook in ${hooksFile}`;
 }
 async function install(home, assumeYes) {
   const hooksFile = path.join(home, "hooks.json");
@@ -511,7 +586,7 @@ async function install(home, assumeYes) {
       "This will:",
       `- copy the peers hook to ${script}`,
       ...HOOK_EVENTS.map(
-        (event) => changed.has(event) ? `- add a ${event} hook running \`${command}\` to ${hooksFile}, after any existing ones` : `- keep its ${event} hook in ${hooksFile}`
+        (event) => previewEventLine(event, installation.actions[event], command, hooksFile)
       ),
       `- record your trust in those hooks in ${path.join(home, "config.toml")} through Codex`,
       "Under Paseo, the hook records which git checkouts each tool call touches and adds a note about other Paseo agents in the same checkout to user prompts."
@@ -526,17 +601,27 @@ async function install(home, assumeYes) {
     await writeAtomically(hooksFile, `${JSON.stringify(installation.document, null, 2)}
 `);
   }
-  await withAppServer(async (server) => {
-    const listed = (await server.userHooks(process.cwd())).filter(
-      (hook) => hook.command === command
-    );
-    if (listed.length < HOOK_EVENTS.length) {
-      throw new Error(
-        `the hook script and ${hooksFile} are written, but Codex lists ${listed.length} of its ${HOOK_EVENTS.length} hooks, so they are not trusted; check ${hooksFile} and run this command again`
+  try {
+    await withAppServer(async (server) => {
+      const listed = (await server.userHooks(process.cwd())).filter(
+        (hook) => hook.command === command
       );
-    }
-    await server.trust(listed.filter((hook) => hook.trustStatus !== "trusted"));
-  });
+      const missing = HOOK_EVENTS.filter(
+        (event) => !listed.some((hook) => hook.key.includes(EVENT_KEY_SEGMENT[event]))
+      );
+      if (missing.length > 0) {
+        throw new Error(
+          `Codex did not list the installed hook(s) for ${missing.join(", ")}; check ${hooksFile} and run this command again`
+        );
+      }
+      await server.trust(listed.filter((hook) => hook.trustStatus !== "trusted"));
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `the hook script and ${hooksFile} are written, but the hooks are not trusted yet (${detail})`
+    );
+  }
   console.log("Installed. New Codex sessions run the hook.");
 }
 async function remove(home, assumeYes) {

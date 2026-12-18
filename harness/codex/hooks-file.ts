@@ -75,17 +75,19 @@ function withGroups(document: Document, event: HookEvent, groups: unknown[]): Do
   return { ...document, hooks };
 }
 
-/** One event's groups with the handler in place, and whether that changed anything. */
+export type EventAction = "added" | "updated" | "kept";
+
+/** One event's groups with the handler in place, and what changed. */
 function withHandler(
   groups: unknown[],
   scriptPath: string,
   handler: Document,
-): { groups: unknown[]; changed: boolean } {
+): { groups: unknown[]; action: EventAction } {
   const index = groups.findIndex((group) =>
     handlersOf(group).some((hook) => runsScript(hook, scriptPath)),
   );
   // A matcher-less group last: it matches every tool and shifts no other hook.
-  if (index === -1) return { groups: [...groups, { hooks: [handler] }], changed: true };
+  if (index === -1) return { groups: [...groups, { hooks: [handler] }], action: "added" };
   const group = groups[index] as Document;
   const handlers = [...handlersOf(group)];
   const position = handlers.findIndex((hook) => runsScript(hook, scriptPath));
@@ -93,7 +95,7 @@ function withHandler(
   handlers[position] = handler;
   return {
     groups: groups.map((entry, at) => (at === index ? { ...group, hooks: handlers } : entry)),
-    changed,
+    action: changed ? "updated" : "kept",
   };
 }
 
@@ -101,6 +103,8 @@ export interface Installation {
   readonly document: Document;
   /** The events whose handler was added or brought to the current definition. */
   readonly changed: readonly HookEvent[];
+  /** What happened for each event: added in a new group, updated in place, or kept unchanged. */
+  readonly actions: Readonly<Record<HookEvent, EventAction>>;
 }
 
 /**
@@ -115,12 +119,14 @@ export function withPeersHooks(
 ): Installation {
   let result = document;
   const changed: HookEvent[] = [];
+  const actions = {} as Record<HookEvent, EventAction>;
   for (const event of HOOK_EVENTS) {
     const update = withHandler(groupsOf(result, event), scriptPath, peersHandler(command));
     result = withGroups(result, event, update.groups);
-    if (update.changed) changed.push(event);
+    actions[event] = update.action;
+    if (update.action !== "kept") changed.push(event);
   }
-  return { document: result, changed };
+  return { document: result, changed, actions };
 }
 
 /**
