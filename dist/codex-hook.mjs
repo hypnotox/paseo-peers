@@ -301,7 +301,7 @@ function scanShell(text, start, stopOnCloseParen) {
         i++;
       } else if (char === "$" && text[i + 1] === "(") {
         const inner = scanShell(text, i + 2, true);
-        items.push({ kind: "subshell", items: inner.items });
+        items.push({ kind: "subshell", items: inner.items, after });
         hadHeredoc ||= inner.hadHeredoc;
         hasSeparator = true;
         i = inner.nextIndex;
@@ -355,7 +355,7 @@ function scanShell(text, start, stopOnCloseParen) {
     }
     if (char === "$" && text[i + 1] === "(") {
       const inner = scanShell(text, i + 2, true);
-      items.push({ kind: "subshell", items: inner.items });
+      items.push({ kind: "subshell", items: inner.items, after });
       hadHeredoc ||= inner.hadHeredoc;
       hasSeparator = true;
       i = inner.nextIndex;
@@ -367,16 +367,17 @@ function scanShell(text, start, stopOnCloseParen) {
       continue;
     }
     if (char === "(") {
+      const subshellAfter = words.length > 0 || started ? "break" : after;
       finishSegment("break");
       hasSeparator = true;
       const inner = scanShell(text, i + 1, true);
-      items.push({ kind: "subshell", items: inner.items });
+      items.push({ kind: "subshell", items: inner.items, after: subshellAfter });
       hadHeredoc ||= inner.hadHeredoc;
       i = inner.nextIndex;
       if (!inner.balanced) {
         return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
       }
-      after = "seq";
+      after = subshellAfter === "break" ? "break" : "seq";
       continue;
     }
     if (char === ")") {
@@ -489,6 +490,7 @@ function resolveWord(word, home) {
 }
 function cdTarget(words, start, home, isPushd) {
   let index = start;
+  let noChange = false;
   while (index < words.length) {
     const arg = words[index];
     if (arg === void 0) break;
@@ -496,15 +498,22 @@ function cdTarget(words, start, home, isPushd) {
       index++;
       break;
     }
-    if (isPushd ? arg === "-n" : CD_FLAGS.has(arg)) {
+    if (isPushd && arg === "-n") {
+      noChange = true;
+      index++;
+      continue;
+    }
+    if (!isPushd && CD_FLAGS.has(arg)) {
       index++;
       continue;
     }
     break;
   }
   const raw = words[index];
-  if (isPushd && raw !== void 0 && PUSHD_ROTATION.test(raw)) return void 0;
-  return resolveWord(raw, home);
+  if (isPushd && raw !== void 0 && PUSHD_ROTATION.test(raw)) {
+    return { target: void 0, noChange };
+  }
+  return { target: resolveWord(raw, home), noChange };
 }
 function gitTarget(words, start, home) {
   let dir;
@@ -543,11 +552,11 @@ function joinLexical(base, target) {
 function collectTargets(items, home, initialCwd, targets) {
   let cwd = initialCwd;
   for (const item of items) {
+    if (item.after === "break") cwd = void 0;
     if (item.kind === "subshell") {
       collectTargets(item.items, home, cwd, targets);
       continue;
     }
-    if (item.after === "break") cwd = void 0;
     const { words } = item;
     let cmdIndex = 0;
     while (cmdIndex < words.length) {
@@ -557,7 +566,8 @@ function collectTargets(items, home, initialCwd, targets) {
     }
     const cmd = words[cmdIndex];
     if (cmd === "cd" || cmd === "pushd") {
-      const target = cdTarget(words, cmdIndex + 1, home, cmd === "pushd");
+      const { target, noChange } = cdTarget(words, cmdIndex + 1, home, cmd === "pushd");
+      if (noChange) continue;
       if (target === void 0) {
         cwd = void 0;
       } else if (path.isAbsolute(target)) {
@@ -902,6 +912,7 @@ function loadWorld(now) {
   const homes = /* @__PURE__ */ new Map();
   const cache = /* @__PURE__ */ new Map();
   for (const agent of agents?.values() ?? []) {
+    if (agent.status === "closed") continue;
     const home = agent.cwd ? checkoutOf(agent.cwd, cache) : void 0;
     if (home) homes.set(agent.id, home);
   }
@@ -992,7 +1003,7 @@ function recordToolCall(call) {
       sessionId: call.sessionId
     };
     const here = call.cwd ? checkoutOf(call.cwd, call.cache) : void 0;
-    const effectiveCwd = call.toolCwd && call.cwd ? resolveAgainst(call.cwd, call.toolCwd) : call.toolCwd ?? call.cwd;
+    const effectiveCwd = call.toolCwd ? path4.isAbsolute(call.toolCwd) ? call.toolCwd : call.cwd ? resolveAgainst(call.cwd, call.toolCwd) : void 0 : call.cwd;
     const toolCheckout = effectiveCwd ? checkoutOf(effectiveCwd, call.cache) : void 0;
     const checkouts = (paths, requireExisting) => {
       const found = /* @__PURE__ */ new Set();
@@ -1066,11 +1077,11 @@ function isUserText(text) {
   return rest !== "" || trimmed === "";
 }
 var PATH_KEY = /^(file_?path|paths?|absolute_?path|search_?path|directory_?path|dir_?path|notebook_?path|target_?file|directory|dir|cwd|workdir)$/i;
-function pathArgs(input) {
+function pathArgs(input, excludeKeys) {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return [];
   const paths = [];
   for (const [key, value] of Object.entries(input)) {
-    if (!PATH_KEY.test(key)) continue;
+    if (!PATH_KEY.test(key) || excludeKeys?.has(key.toLowerCase())) continue;
     for (const item of Array.isArray(value) ? value : [value]) {
       if (typeof item === "string" && item !== "" && !/^[a-z][a-z0-9+.-]*:\/\//i.test(item)) {
         paths.push(item);

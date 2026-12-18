@@ -26,7 +26,7 @@ type SegmentAfter = "start" | "seq" | "break";
 
 type ShellItem =
   | { readonly kind: "cmd"; readonly words: string[]; readonly after: SegmentAfter }
-  | { readonly kind: "subshell"; readonly items: ShellItem[] };
+  | { readonly kind: "subshell"; readonly items: ShellItem[]; readonly after: SegmentAfter };
 
 interface ScanResult {
   readonly items: ShellItem[];
@@ -112,7 +112,7 @@ function scanShell(text: string, start: number, stopOnCloseParen: boolean): Scan
       } else if (char === "$" && text[i + 1] === "(") {
         // Parse `$(...)` with its own quoting and heredoc state so inner quotes never flip outer parity.
         const inner = scanShell(text, i + 2, true);
-        items.push({ kind: "subshell", items: inner.items });
+        items.push({ kind: "subshell", items: inner.items, after });
         hadHeredoc ||= inner.hadHeredoc;
         hasSeparator = true;
         i = inner.nextIndex;
@@ -168,7 +168,7 @@ function scanShell(text: string, start: number, stopOnCloseParen: boolean): Scan
     }
     if (char === "$" && text[i + 1] === "(") {
       const inner = scanShell(text, i + 2, true);
-      items.push({ kind: "subshell", items: inner.items });
+      items.push({ kind: "subshell", items: inner.items, after });
       hadHeredoc ||= inner.hadHeredoc;
       hasSeparator = true;
       i = inner.nextIndex;
@@ -180,16 +180,17 @@ function scanShell(text: string, start: number, stopOnCloseParen: boolean): Scan
       continue;
     }
     if (char === "(") {
+      const subshellAfter: SegmentAfter = words.length > 0 || started ? "break" : after;
       finishSegment("break");
       hasSeparator = true;
       const inner = scanShell(text, i + 1, true);
-      items.push({ kind: "subshell", items: inner.items });
+      items.push({ kind: "subshell", items: inner.items, after: subshellAfter });
       hadHeredoc ||= inner.hadHeredoc;
       i = inner.nextIndex;
       if (!inner.balanced) {
         return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
       }
-      after = "seq";
+      after = subshellAfter === "break" ? "break" : "seq";
       continue;
     }
     if (char === ")") {
@@ -322,13 +323,20 @@ function resolveWord(word: string | undefined, home: string | undefined): string
   return word;
 }
 
+interface CdResult {
+  readonly target: string | undefined;
+  /** True for `pushd -n`, which modifies the directory stack without changing cwd. */
+  readonly noChange: boolean;
+}
+
 function cdTarget(
   words: readonly string[],
   start: number,
   home: string | undefined,
   isPushd: boolean,
-): string | undefined {
+): CdResult {
   let index = start;
+  let noChange = false;
   while (index < words.length) {
     const arg = words[index];
     if (arg === undefined) break;
@@ -336,15 +344,22 @@ function cdTarget(
       index++;
       break;
     }
-    if (isPushd ? arg === "-n" : CD_FLAGS.has(arg)) {
+    if (isPushd && arg === "-n") {
+      noChange = true;
+      index++;
+      continue;
+    }
+    if (!isPushd && CD_FLAGS.has(arg)) {
       index++;
       continue;
     }
     break;
   }
   const raw = words[index];
-  if (isPushd && raw !== undefined && PUSHD_ROTATION.test(raw)) return undefined;
-  return resolveWord(raw, home);
+  if (isPushd && raw !== undefined && PUSHD_ROTATION.test(raw)) {
+    return { target: undefined, noChange };
+  }
+  return { target: resolveWord(raw, home), noChange };
 }
 
 function gitTarget(
@@ -397,11 +412,11 @@ function collectTargets(
   // `""` means still at the command's starting directory; `undefined` means lost after an unknown move.
   let cwd: string | undefined = initialCwd;
   for (const item of items) {
+    if (item.after === "break") cwd = undefined;
     if (item.kind === "subshell") {
       collectTargets(item.items, home, cwd, targets);
       continue;
     }
-    if (item.after === "break") cwd = undefined;
     const { words } = item;
     let cmdIndex = 0;
     while (cmdIndex < words.length) {
@@ -411,7 +426,8 @@ function collectTargets(
     }
     const cmd = words[cmdIndex];
     if (cmd === "cd" || cmd === "pushd") {
-      const target = cdTarget(words, cmdIndex + 1, home, cmd === "pushd");
+      const { target, noChange } = cdTarget(words, cmdIndex + 1, home, cmd === "pushd");
+      if (noChange) continue;
       if (target === undefined) {
         cwd = undefined;
       } else if (path.isAbsolute(target)) {

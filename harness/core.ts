@@ -54,10 +54,14 @@ export function recordToolCall(call: ToolCall): void {
       sessionId: call.sessionId,
     };
     const here = call.cwd ? checkoutOf(call.cwd, call.cache) : undefined;
-    const effectiveCwd =
-      call.toolCwd && call.cwd
-        ? resolveAgainst(call.cwd, call.toolCwd)
-        : (call.toolCwd ?? call.cwd);
+    // Ignore a relative `toolCwd` when `call.cwd` is absent rather than resolving against process.cwd().
+    const effectiveCwd = call.toolCwd
+      ? path.isAbsolute(call.toolCwd)
+        ? call.toolCwd
+        : call.cwd
+          ? resolveAgainst(call.cwd, call.toolCwd)
+          : undefined
+      : call.cwd;
     const toolCheckout = effectiveCwd ? checkoutOf(effectiveCwd, call.cache) : undefined;
 
     const checkouts = (paths: readonly string[], requireExisting: boolean) => {
@@ -181,11 +185,11 @@ const PATH_KEY =
   /^(file_?path|paths?|absolute_?path|search_?path|directory_?path|dir_?path|notebook_?path|target_?file|directory|dir|cwd|workdir)$/i;
 
 /** String values (and string arrays) of a tool input's path-like keys, for `ToolCall.reads`. */
-export function pathArgs(input: unknown): string[] {
+export function pathArgs(input: unknown, excludeKeys?: ReadonlySet<string>): string[] {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return [];
   const paths: string[] = [];
   for (const [key, value] of Object.entries(input)) {
-    if (!PATH_KEY.test(key)) continue;
+    if (!PATH_KEY.test(key) || excludeKeys?.has(key.toLowerCase())) continue;
     for (const item of Array.isArray(value) ? value : [value]) {
       if (typeof item === "string" && item !== "" && !/^[a-z][a-z0-9+.-]*:\/\//i.test(item)) {
         paths.push(item);

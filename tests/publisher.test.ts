@@ -245,4 +245,61 @@ describe("Publisher", () => {
     expect(writes.every((w) => w.updatedAt === -1)).toBe(true);
     expect(errors.map((e) => (e as Error).message)).toContain("release boom");
   });
+
+  it("retries if subscription.subscribe() throws and avoids empty flush on bootstrap overflow", async () => {
+    const { sink, writes } = recorder();
+    let released = 0;
+    const throwingPaseo = {
+      agents: {
+        list: async () => ({
+          entries: [{ agent: agent("a") }],
+          pageInfo: { hasMore: false, nextCursor: null },
+          subscription: {
+            subscribe: () => {
+              throw new Error("Subscription released");
+            },
+            release: async () => {
+              released++;
+            },
+          },
+        }),
+      },
+    } as unknown as PaseoApi;
+
+    const publisher = new Publisher(sink, () => {});
+    await expect(publisher.start(throwingPaseo)).rejects.toThrow("Subscription released");
+    expect(released).toBe(1);
+
+    // Bootstrap overflow: subscribe() does not call snapshot() synchronously; Publisher still seeds listed.entries.
+    const overflowPaseo = {
+      agents: {
+        list: async () => ({
+          entries: [{ agent: agent("a") }],
+          pageInfo: { hasMore: false, nextCursor: null },
+          subscription: {
+            subscribe: () => () => {},
+            release: async () => {},
+          },
+        }),
+      },
+    } as unknown as PaseoApi;
+    await publisher.start(overflowPaseo);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.agents.map((a) => a.id)).toEqual(["a"]);
+    publisher.stop();
+  });
+
+  it("does not resurrect an agent removed during multi-page bootstrap", async () => {
+    const { sink, writes } = recorder();
+    const { paseo } = fakePaseo([[agent("a")], [agent("b")]], {
+      bufferedDuringBootstrap: [{ kind: "remove", agentId: "b" }],
+    });
+    const publisher = new Publisher(sink, (e) => {
+      throw e;
+    });
+    await publisher.start(paseo);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.agents.map((a) => a.id)).toEqual(["a"]);
+    publisher.stop();
+  });
 });

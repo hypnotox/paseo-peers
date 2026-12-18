@@ -56,7 +56,7 @@ var CodexAppServer = class _CodexAppServer {
     };
     child.on("error", fail);
     child.stdin.on("error", fail);
-    child.on("exit", (code, signal) => {
+    child.on("close", (code, signal) => {
       const reason = code !== null ? `code ${code}` : `signal ${signal ?? "unknown"}`;
       fail(new Error(`codex app-server exited with ${reason}`));
     });
@@ -230,7 +230,7 @@ function scanShell(text, start, stopOnCloseParen) {
         i++;
       } else if (char === "$" && text[i + 1] === "(") {
         const inner = scanShell(text, i + 2, true);
-        items.push({ kind: "subshell", items: inner.items });
+        items.push({ kind: "subshell", items: inner.items, after });
         hadHeredoc ||= inner.hadHeredoc;
         hasSeparator = true;
         i = inner.nextIndex;
@@ -284,7 +284,7 @@ function scanShell(text, start, stopOnCloseParen) {
     }
     if (char === "$" && text[i + 1] === "(") {
       const inner = scanShell(text, i + 2, true);
-      items.push({ kind: "subshell", items: inner.items });
+      items.push({ kind: "subshell", items: inner.items, after });
       hadHeredoc ||= inner.hadHeredoc;
       hasSeparator = true;
       i = inner.nextIndex;
@@ -296,16 +296,17 @@ function scanShell(text, start, stopOnCloseParen) {
       continue;
     }
     if (char === "(") {
+      const subshellAfter = words.length > 0 || started ? "break" : after;
       finishSegment("break");
       hasSeparator = true;
       const inner = scanShell(text, i + 1, true);
-      items.push({ kind: "subshell", items: inner.items });
+      items.push({ kind: "subshell", items: inner.items, after: subshellAfter });
       hadHeredoc ||= inner.hadHeredoc;
       i = inner.nextIndex;
       if (!inner.balanced) {
         return { items, nextIndex: i, balanced: false, hadHeredoc, hasSeparator };
       }
-      after = "seq";
+      after = subshellAfter === "break" ? "break" : "seq";
       continue;
     }
     if (char === ")") {

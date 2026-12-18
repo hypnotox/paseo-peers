@@ -21,6 +21,8 @@ const TARGET_KEYS = new Map<string, readonly string[]>([
   ["write_file", ["Path"]],
   ["edit_file", ["Path"]],
 ]);
+/** Keys already promoted into `toolCwd` for `run_workflow` calls, so `reads` never double-resolves them. */
+const WORKFLOW_READ_EXCLUDE = new Set(["cwd"]);
 
 function toolPathsOf(toolCall: unknown): {
   targets: string[];
@@ -88,7 +90,12 @@ export function handle(input: unknown, agentId: string, now: number): HookOutput
       toolCwd: paths.toolCwd,
       targets: paths.targets,
       shellTargets: paths.shellTargets,
-      reads: isRecord(input.toolCall) ? pathArgs(input.toolCall.args) : [],
+      reads: isRecord(input.toolCall)
+        ? pathArgs(
+            input.toolCall.args,
+            str(input.toolCall.name) === "run_workflow" ? WORKFLOW_READ_EXCLUDE : undefined,
+          )
+        : [],
       sessionId: root ?? null,
       process: harnessProcess(agentId) ?? null,
       now,

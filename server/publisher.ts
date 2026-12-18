@@ -72,7 +72,9 @@ export class Publisher {
   #release: (() => void) | undefined;
   #started = false;
   #stopped = false;
-  #bootstrapping = false;
+  #syncDepth = 0;
+  #syncGen = 0;
+  readonly #removedDuringSync = new Set<string>();
 
   constructor(sink: SnapshotSink, report: (error: unknown) => void, now: () => number = Date.now) {
     this.#sink = sink;
@@ -102,33 +104,56 @@ export class Publisher {
       return;
     }
 
-    this.#bootstrapping = true;
-    const unsubscribe = subscription?.subscribe({
-      snapshot: (snap) => {
-        if (this.#stopped) return;
-        this.#seed(snap.entries, true);
-        if (this.#bootstrapping) return;
-        const cursor = snap.pageInfo?.hasMore ? snap.pageInfo.nextCursor : null;
-        if (cursor) {
-          void this.#loadRemainingPages(paseo, cursor).finally(() => this.#flush());
-        } else {
-          this.#flush();
-        }
-      },
-      update: (message) => {
-        if (message.type === "agent_update") this.apply(message.payload);
-      },
-      error: (error) => this.#report(error),
-    });
+    const initialGen = ++this.#syncGen;
+    this.#syncDepth++;
+    this.#removedDuringSync.clear();
+    let seededBySnapshot = false;
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = subscription?.subscribe({
+        snapshot: (snap) => {
+          if (this.#stopped) return;
+          seededBySnapshot = true;
+          const gen = this.#syncDepth > 0 ? initialGen : ++this.#syncGen;
+          if (this.#syncDepth === 0) this.#removedDuringSync.clear();
+          this.#seed(snap.entries, true);
+          if (this.#syncDepth > 0) return;
+          const cursor = snap.pageInfo?.hasMore ? snap.pageInfo.nextCursor : null;
+          if (cursor) {
+            this.#syncDepth++;
+            void this.#loadRemainingPages(paseo, cursor, gen).finally(() => {
+              this.#syncDepth = Math.max(0, this.#syncDepth - 1);
+              if (this.#syncDepth === 0) this.#removedDuringSync.clear();
+              if (gen === this.#syncGen) this.#flush();
+            });
+          } else {
+            this.#flush();
+          }
+        },
+        update: (message) => {
+          if (message.type === "agent_update") this.apply(message.payload);
+        },
+        error: (error) => this.#report(error),
+      });
+    } catch (error) {
+      this.#syncDepth = Math.max(0, this.#syncDepth - 1);
+      this.#removedDuringSync.clear();
+      this.#started = false;
+      if (subscription) void subscription.release().catch(this.#report);
+      throw error;
+    }
     this.#release = () => {
       unsubscribe?.();
       if (subscription) void subscription.release().catch(this.#report);
     };
-    if (!subscription) this.#seed(listed.entries, true);
+    // If `subscription` was omitted or hit bootstrap overflow (>128 buffered updates),
+    // `snapshot` did not run synchronously; seed from `listed.entries` so agents.json is never empty.
+    if (!seededBySnapshot) this.#seed(listed.entries, true);
     if (listed.pageInfo?.hasMore && listed.pageInfo.nextCursor) {
-      await this.#loadRemainingPages(paseo, listed.pageInfo.nextCursor);
+      await this.#loadRemainingPages(paseo, listed.pageInfo.nextCursor, initialGen);
     }
-    this.#bootstrapping = false;
+    this.#syncDepth = Math.max(0, this.#syncDepth - 1);
+    if (this.#syncDepth === 0) this.#removedDuringSync.clear();
     if (this.#stopped) return;
 
     this.#prune();
@@ -139,6 +164,7 @@ export class Publisher {
 
   stop(): void {
     this.#stopped = true;
+    this.#syncGen++;
     this.#release?.();
     if (this.#timer) clearTimeout(this.#timer);
     if (this.#pruneTimer) clearInterval(this.#pruneTimer);
@@ -154,19 +180,22 @@ export class Publisher {
   apply(update: PaseoAgentUpdate): void {
     if (this.#stopped) return;
     if (update.kind === "remove") {
+      if (this.#syncDepth > 0) this.#removedDuringSync.add(update.agentId);
       this.#drop(update.agentId);
       return;
     }
     const agent = update.agent;
     if (agent.archivedAt) {
+      if (this.#syncDepth > 0) this.#removedDuringSync.add(agent.id);
       this.forget(agent.id);
       return;
     }
+    if (this.#syncDepth > 0) this.#removedDuringSync.delete(agent.id);
     const info = infoOf(agent);
     const previous = this.#agents.get(agent.id);
     this.#agents.set(agent.id, info);
     if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(info)) return;
-    if (this.#bootstrapping) return;
+    if (this.#syncDepth > 0) return;
     // A new or changed session id is written at once: an OpenCode agent's first prompt needs it.
     if ((previous?.sessionId ?? null) !== info.sessionId) this.#flush();
     else this.#schedule();
@@ -174,6 +203,7 @@ export class Publisher {
 
   /** Forgets an archived agent from memory and deletes its signals, declaration and announcements. */
   forget(agentId: string): void {
+    if (this.#syncDepth > 0) this.#removedDuringSync.add(agentId);
     this.#drop(agentId);
     try {
       this.#sink.forget(agentId);
@@ -189,20 +219,30 @@ export class Publisher {
         this.forget(agent.id);
         continue;
       }
-      if (!replace && this.#agents.has(agent.id)) continue;
+      if (!replace && (this.#agents.has(agent.id) || this.#removedDuringSync.has(agent.id))) {
+        continue;
+      }
       this.#agents.set(agent.id, infoOf(agent));
     }
   }
 
-  async #loadRemainingPages(paseo: PaseoApi, initialCursor: string): Promise<void> {
+  async #loadRemainingPages(
+    paseo: PaseoApi,
+    initialCursor: string,
+    generation: number,
+  ): Promise<void> {
     let cursor: string | null | undefined = initialCursor;
-    for (let page = 0; page < MAX_EXTRA_PAGES && cursor && !this.#stopped; page++) {
+    for (
+      let page = 0;
+      page < MAX_EXTRA_PAGES && cursor && !this.#stopped && generation === this.#syncGen;
+      page++
+    ) {
       try {
         const next: Awaited<ReturnType<PaseoApi["agents"]["list"]>> = await paseo.agents.list({
           includeBackground: true,
           page: { limit: PAGE_LIMIT, cursor },
         });
-        if (this.#stopped) return;
+        if (this.#stopped || generation !== this.#syncGen) return;
         this.#seed(next.entries, false);
         cursor = next.pageInfo?.hasMore ? next.pageInfo.nextCursor : null;
       } catch (error) {
@@ -213,7 +253,7 @@ export class Publisher {
   }
 
   #drop(agentId: string): void {
-    if (this.#agents.delete(agentId) && !this.#bootstrapping) this.#schedule();
+    if (this.#agents.delete(agentId) && this.#syncDepth === 0) this.#schedule();
   }
 
   /** Removes signals older than a day; they can no longer make anyone active. */

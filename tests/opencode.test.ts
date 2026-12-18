@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PluginContext } from "../harness/opencode/opencode.ts";
@@ -195,6 +196,20 @@ describe.each(entries)("OpenCode plugin (%s)", (_name, load) => {
       writeOverride("agent-a", { checkout: box.worktree, setAt: Date.now() - 5000 });
       await call("ses_root", "shell", { workdir: "src", command: "ls" });
       expect(readSignals()).toEqual([expect.objectContaining({ checkout: box.repo, kind: "cwd" })]);
+    });
+
+    it("does not double-resolve a relative shell workdir through reads in a nested submodule", async () => {
+      const submod = path.join(box.repo, "submod");
+      const submodSrc = path.join(submod, "src");
+      mkdirSync(submodSrc, { recursive: true });
+      writeFileSync(path.join(submod, ".git"), "gitdir: ../.git/modules/submod\n");
+      oc.sessions.set("ses_submod", session("ses_submod", submodSrc));
+      publish([agent("agent-sub", "ses_submod", submodSrc)]);
+
+      await call("ses_submod", "shell", { workdir: "..", command: "ls" });
+      expect(readSignals()).toEqual([
+        expect.objectContaining({ agentId: "agent-sub", checkout: submod, kind: "cwd" }),
+      ]);
     });
 
     it("record subagents under their own session id", async () => {

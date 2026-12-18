@@ -27,14 +27,18 @@ describe("shellTargets", () => {
     ]);
     expect(shellTargets("cd ../wt>/dev/null && make")).toEqual(["../wt"]);
     expect(shellTargets("2>/dev/null cd ../wt && make")).toEqual(["../wt"]);
-    expect(shellTargets("pushd -n ../wt && make")).toEqual(["../wt"]);
+    expect(shellTargets("pushd -n ../wt && cd sub")).toEqual(["sub"]);
     expect(shellTargets("(cd ../wt && make) && cd sub")).toEqual(["../wt", "sub"]);
+    expect(shellTargets("cd /a || (cd sub && make)")).toEqual(["/a"]);
+    expect(shellTargets("cd /a | (cat); cd sub")).toEqual(["/a"]);
+    expect(shellTargets('cd /a || echo "$(cd sub && pwd)"')).toEqual(["/a"]);
   });
 
   it("skips what it cannot resolve or what is not a command", () => {
     expect(shellTargets("cd $WT && make")).toEqual([]);
     expect(shellTargets("cd $WT && cd sub && make")).toEqual([]);
     expect(shellTargets("cd - && echo 'unbalanced")).toEqual([]);
+    expect(shellTargets("pushd -n ../wt && make")).toEqual([]);
     expect(shellTargets("pushd +1 && make")).toEqual([]);
     expect(shellTargets("echo cd /x")).toEqual([]);
     expect(shellTargets("printf '%s\\n' git -C /other")).toEqual([]);

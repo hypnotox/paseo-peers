@@ -20,7 +20,7 @@ Several Paseo agents often share one git checkout. Each should learn which other
 
 The user agreed this split in the task design and its challenge round:
 
-- **Paseo plugin:** publishes open agents to `~/.local/state/paseo-peers/agents.json`, forgets archived agents, and gives agents `checkout_peers` and `set_checkout` (auto-approved) plus short system-prompt guidance.
+- **Paseo plugin:** publishes non-archived agents (including `closed` ones) to `~/.local/state/paseo-peers/agents.json`, forgets archived agents, and gives agents `checkout_peers` and `set_checkout` (auto-approved) plus short system-prompt guidance.
 - **Harness integrations:** record one signal file per agent, instance, kind and checkout on every tool call, and at a user prompt compute the peer view and inject the note when it is new or changed.
 - **One registry of small files, no server:** hooks write signals and announcements (Claude's `SessionStart` hook also clears its own announcement on compaction/clear); readers delete lapsed overrides whose checkout no longer exists; the plugin prunes old signals and deletes an agent's records on archive. A pure model in `shared/model.ts` decides peers for both the hooks and the tools.
 

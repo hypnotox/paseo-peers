@@ -20,17 +20,31 @@ function writeScript(name: string, body: string): string {
   return file;
 }
 
+async function waitForExit(pid: number, timeoutMs = 1500): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return false;
+}
+
 describe("CodexAppServer", () => {
-  it("runs initialize, userHooks, trust, and forget over JSON-RPC", async () => {
+  it("runs initialize, initialized, userHooks, trust, and forget with expected JSON-RPC payloads", async () => {
+    const logFile = path.join(dir, "rpc.jsonl");
     const script = writeScript(
       "fake-codex.mjs",
       `
+import fs from "node:fs";
 import readline from "node:readline";
-const log = [];
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
+  fs.appendFileSync(${JSON.stringify(logFile)}, line + "\\n");
   const msg = JSON.parse(line);
-  log.push(msg.method);
   if (msg.id === undefined) return;
   if (msg.method === "initialize") {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }) + "\\n");
@@ -48,7 +62,7 @@ rl.on("line", (line) => {
       }
     }) + "\\n");
   } else if (msg.method === "config/batchWrite" || msg.method === "config/value/write") {
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { ok: true, params: msg.params } }) + "\\n");
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }) + "\\n");
   }
 });
 `,
@@ -76,6 +90,32 @@ rl.on("line", (line) => {
     } finally {
       server.close();
     }
+
+    const messages = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { method: string; params?: unknown });
+    expect(messages.map((m) => m.method)).toEqual([
+      "initialize",
+      "initialized",
+      "hooks/list",
+      "config/batchWrite",
+      "config/value/write",
+    ]);
+    expect(messages[3]?.params).toEqual({
+      edits: [
+        {
+          keyPath: "hooks.state",
+          mergeStrategy: "upsert",
+          value: { "/h/hooks.json:post_tool_use:0:0": { trusted_hash: "h1" } },
+        },
+      ],
+    });
+    expect(messages[4]?.params).toEqual({
+      keyPath: 'hooks.state."/h/hooks.json:post_tool_use:0:0"',
+      mergeStrategy: "replace",
+      value: null,
+    });
   });
 
   it("closes the child process and includes stderr when initialize fails", async () => {
@@ -91,7 +131,9 @@ const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { message: "bad init" } }) + "\\n");
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { message: "bad init" } }) + "\\n");
+    }, 20);
   }
 });
 setInterval(() => {}, 10_000);
@@ -104,18 +146,29 @@ setInterval(() => {}, 10_000);
         command: process.execPath,
         args: [script],
       }),
-    ).rejects.toThrow(/bad init/);
+    ).rejects.toThrow(/bad init[\s\S]*fatal startup diagnostic/);
 
-    // Verify the child was actually terminated and not leaked.
     const pid = Number(readFileSync(pidFile, "utf8").trim());
-    await new Promise((r) => setTimeout(r, 100));
-    let alive = true;
-    try {
-      process.kill(pid, 0);
-    } catch {
-      alive = false;
-    }
-    expect(alive).toBe(false);
+    expect(await waitForExit(pid)).toBe(true);
+  });
+
+  it("closes the child process when initialize times out", async () => {
+    const pidFile = path.join(dir, "hung.pid");
+    const script = writeScript(
+      "hang.mjs",
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 10_000);\n`,
+    );
+    const env = { ...process.env, CODEX_HOME: dir };
+    await expect(
+      CodexAppServer.start(env, {
+        command: process.execPath,
+        args: [script],
+        timeoutMs: 120,
+      }),
+    ).rejects.toThrow(/no reply in time/);
+
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(await waitForExit(pid)).toBe(true);
   });
 
   it("includes stderr diagnostics when the child exits prematurely", async () => {

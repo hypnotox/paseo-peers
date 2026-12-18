@@ -32,6 +32,7 @@ export function loadWorld(now: number): World {
   const homes = new Map<string, string>();
   const cache = new Map<string, string | undefined>();
   for (const agent of agents?.values() ?? []) {
+    if (agent.status === "closed") continue;
     const home = agent.cwd ? checkoutOf(agent.cwd, cache) : undefined;
     if (home) homes.set(agent.id, home);
   }

@@ -375,7 +375,11 @@ describe("proc, registry, world, and checkout cache edge cases", () => {
     let clock = 1000;
     const cache = new CheckoutCache({ ttlMs: 500, maxEntries: 2, now: () => clock });
     const fresh = path.join(dir, "fresh-repo");
+    const extraA = path.join(dir, "extra-a");
+    const extraB = path.join(dir, "extra-b");
     mkdirSync(fresh, { recursive: true });
+    mkdirSync(extraA, { recursive: true });
+    mkdirSync(extraB, { recursive: true });
     expect(checkoutOf(fresh, cache)).toBeUndefined();
 
     // Initializing .git is seen once the TTL expires.
@@ -383,6 +387,16 @@ describe("proc, registry, world, and checkout cache edge cases", () => {
     expect(checkoutOf(fresh, cache)).toBeUndefined();
     clock += 600;
     expect(checkoutOf(fresh, cache)).toBe(fresh);
+
+    // LRU bound (maxEntries: 2): caching extraA then touching fresh makes extraA the oldest,
+    // so adding extraB evicts extraA while keeping fresh cached.
+    expect(checkoutOf(extraA, cache)).toBeUndefined();
+    expect(checkoutOf(fresh, cache)).toBe(fresh);
+    expect(checkoutOf(extraB, cache)).toBeUndefined();
+
+    mkdirSync(path.join(extraA, ".git"));
+    // extraA was evicted so its newly added .git is discovered immediately (without waiting for TTL).
+    expect(checkoutOf(extraA, cache)).toBe(extraA);
 
     // Nonexistent path climbs to nearest existing checkout.
     expect(checkoutOf(path.join(repo, "not-yet", "file.ts"), cache)).toBe(repo);

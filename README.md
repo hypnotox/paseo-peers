@@ -1,6 +1,6 @@
 # paseo-peers
 
-Tells each [Paseo](https://paseo.sh) agent which other Paseo agents are active in its git checkout, so agents sharing a repository don't trip over each other's commits, merges, stashes, rebases or branch switches.
+Tells each [Paseo](https://paseo.sh) agent which other Paseo agents are active in its git checkout, so agents sharing a repository don't trip over each other's commits, merges, stashes, rebases, resets or branch switches.
 
 ```text
 <inserted-context source="paseo-peers">
@@ -19,7 +19,7 @@ Supports **Claude Code**, **Codex**, **omp**, **OpenCode**, and **Antigravity** 
 - **Active:** an open agent that is running (including background work and subagents) or used a tool in the last 5 minutes.
 - **Where an agent works:** the git top-level of its working directory, of files its tools wrote, and of directories its shell commands `cd` or `git -C` into. A subagent working in a worktree puts its agent in that worktree, not in the root.
 - **Who counts:** every other active agent in the checkout, including the agent's Paseo parent and siblings. An agent's own subagents and Paseo children never count. Another agent's subagents are attributed to it.
-- **Tools:** with the Paseo plugin, agents get `checkout_peers` (the current list) and `set_checkout` (declare a checkout the hooks cannot see, such as `cd ../wt && make` in a script; `set_checkout({ clear: true })` to return). A declaration lapses when its directory is removed.
+- **Tools:** with the Paseo plugin, agents get `checkout_peers` (the current list) and `set_checkout` (declare a checkout the hooks cannot see, such as a script that changes directory internally or `cd "$WT"`; `set_checkout({ clear: true })` to return). A declaration lapses when its directory is removed.
 
 The Paseo plugin publishes agent state to `~/.local/state/paseo-peers/`; the harness integrations record where each agent works there and add the note. Without the Paseo plugin, the integrations (all except OpenCode) still work from what they record, without titles, run state or parent links.
 

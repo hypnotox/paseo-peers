@@ -17,6 +17,8 @@ const FILE_TOOLS = new Set(["edit", "write"]);
 const MAX_DEPTH = 16;
 /** Cap parent-chain cache size in a long-running shared OpenCode server. */
 const MAX_PARENTS_CACHED = 1024;
+/** Keys already promoted into `toolCwd` for `shell` calls, so `reads` never double-resolves them. */
+const SHELL_READ_EXCLUDE = new Set(["workdir"]);
 
 export interface OpenCodeToolPaths {
   readonly targets: string[];
@@ -98,7 +100,7 @@ export class OpenCodePeers {
       toolCwd: paths.toolCwd,
       targets: paths.targets,
       shellTargets: paths.shellTargets,
-      reads: pathArgs(event.input),
+      reads: pathArgs(event.input, event.tool === "shell" ? SHELL_READ_EXCLUDE : undefined),
       sessionId: root,
       process: this.#process,
       now: Date.now(),

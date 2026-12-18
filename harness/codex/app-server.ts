@@ -56,7 +56,8 @@ export class CodexAppServer {
     };
     child.on("error", fail);
     child.stdin.on("error", fail);
-    child.on("exit", (code, signal) => {
+    // Use "close" rather than "exit" so stdout/stderr pipes finish draining before fail() snapshots stderr.
+    child.on("close", (code, signal) => {
       const reason = code !== null ? `code ${code}` : `signal ${signal ?? "unknown"}`;
       fail(new Error(`codex app-server exited with ${reason}`));
     });

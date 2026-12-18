@@ -29,7 +29,7 @@ The architecture is in [the plugin/hooks decision](../decisions/plugin-snapshot-
 | `overrides/<agent>.json` | `set_checkout` | `{ agentId, checkout, setAt }`. |
 | `notified/<agent>/<hash>.json` | hooks | `{ session, epoch, key }`: what the agent was last told, one file per harness session, so a nested session that inherits `PASEO_AGENT_ID` (a `claude -p` run from the agent's shell) keeps its own. |
 
-The plugin deletes an agent's files on Paseo's `agent.archive.after` (never on close: Paseo closes idle runtimes after 60 minutes and the agent stays resumable; and not on a `remove` update, which Paseo also sends for agents that only stopped matching the subscription), and prunes signals older than a day. A declaration whose checkout no longer exists is deleted by the next reader, so a recreated path does not revive it. Files of agents archived while the plugin was not running stay behind (a few small files each).
+The plugin deletes an agent's files on archive—never on close or `remove`—and prunes signals older than a day (see `paseo-plugin.md`). A declaration whose checkout no longer exists is deleted by the next reader, so a recreated path does not revive it. Files of agents archived while the plugin was not running stay behind (a few small files each).
 
 ## Signals
 

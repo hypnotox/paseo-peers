@@ -47,7 +47,7 @@ export interface Override {
 
 export interface World {
   readonly now: number;
-  /** Open agents by id, or undefined when no fresh Paseo snapshot exists. */
+  /** Non-archived agents by id (including closed), or undefined when no fresh Paseo snapshot exists. */
   readonly agents: ReadonlyMap<string, AgentInfo> | undefined;
   /** Signals that may count: without a snapshot, only those of live harness processes. */
   readonly signals: readonly Signal[];
