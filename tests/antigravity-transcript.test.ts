@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   checkpointCount,
@@ -10,7 +11,7 @@ import {
 } from "../harness/antigravity/transcript.ts";
 
 const FIXTURES = new URL("fixtures/antigravity/", import.meta.url);
-const fixture = (name: string): string => new URL(name, FIXTURES).pathname;
+const fixture = (name: string): string => fileURLToPath(new URL(name, FIXTURES));
 
 let dir: string;
 beforeEach(() => {

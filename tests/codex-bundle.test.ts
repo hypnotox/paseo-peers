@@ -2,11 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { refOf } from "../server/proc.ts";
 import { readSignals, writeSignal } from "../server/registry.ts";
 
-const BUNDLE = new URL("../dist/codex-hook.mjs", import.meta.url).pathname;
+const BUNDLE = fileURLToPath(new URL("../dist/codex-hook.mjs", import.meta.url));
 const PAYLOADS = JSON.parse(
   readFileSync(new URL("fixtures/codex/payloads.json", import.meta.url), "utf8"),
 ) as Record<string, Record<string, unknown>>;

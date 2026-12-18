@@ -14,6 +14,7 @@ const PEER = "agent-b-0002";
 let scratch: string;
 let repo: string;
 let other: string;
+let previousStateDir: string | undefined;
 
 function checkout(name: string): string {
   const directory = path.join(scratch, name);
@@ -24,13 +25,15 @@ function checkout(name: string): string {
 
 beforeEach(() => {
   scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-peers-omp-")));
+  previousStateDir = process.env.PASEO_PEERS_STATE_DIR;
   process.env.PASEO_PEERS_STATE_DIR = path.join(scratch, "state");
   repo = checkout("repo");
   other = checkout("other");
 });
 
 afterEach(() => {
-  delete process.env.PASEO_PEERS_STATE_DIR;
+  if (previousStateDir === undefined) delete process.env.PASEO_PEERS_STATE_DIR;
+  else process.env.PASEO_PEERS_STATE_DIR = previousStateDir;
   rmSync(scratch, { recursive: true, force: true });
 });
 

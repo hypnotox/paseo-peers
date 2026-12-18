@@ -2,13 +2,14 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handle } from "../harness/antigravity/antigravity.ts";
 import { refOf } from "../server/proc.ts";
 import { readAnnounced, readSignals, writeSignal } from "../server/registry.ts";
 
 const FIXTURES = new URL("fixtures/antigravity/", import.meta.url);
-const BUNDLE = new URL("../dist/antigravity-hook.mjs", import.meta.url).pathname;
+const BUNDLE = fileURLToPath(new URL("../dist/antigravity-hook.mjs", import.meta.url));
 const PAYLOADS = JSON.parse(readFileSync(new URL("payloads.json", FIXTURES), "utf8")) as Record<
   "PreInvocation" | "PostToolUse",
   Record<string, unknown>

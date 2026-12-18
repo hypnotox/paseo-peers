@@ -13,18 +13,24 @@ const PEER = "agent-peer-22";
 
 let scratch: string;
 let repo: string;
+let previousStateDir: string | undefined;
+let previousAgentId: string | undefined;
 
 beforeEach(() => {
   scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-peers-omp-bundle-")));
   repo = path.join(scratch, "repo");
   mkdirSync(path.join(repo, ".git"), { recursive: true });
+  previousStateDir = process.env.PASEO_PEERS_STATE_DIR;
+  previousAgentId = process.env.PASEO_AGENT_ID;
   process.env.PASEO_PEERS_STATE_DIR = path.join(scratch, "state");
   process.env.PASEO_AGENT_ID = AGENT;
 });
 
 afterEach(() => {
-  delete process.env.PASEO_PEERS_STATE_DIR;
-  delete process.env.PASEO_AGENT_ID;
+  if (previousStateDir === undefined) delete process.env.PASEO_PEERS_STATE_DIR;
+  else process.env.PASEO_PEERS_STATE_DIR = previousStateDir;
+  if (previousAgentId === undefined) delete process.env.PASEO_AGENT_ID;
+  else process.env.PASEO_AGENT_ID = previousAgentId;
   rmSync(scratch, { recursive: true, force: true });
 });
 
