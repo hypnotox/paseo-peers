@@ -25,7 +25,7 @@ The Paseo plugin publishes agent state to `~/.local/state/paseo-peers/`; the har
 
 ## Requirements
 
-- **Paseo 0.20.3+** with `pluginsEnabled` and `daemon.tools.enabled`.
+- **Paseo 0.21+** with `pluginsEnabled` and `daemon.tools.enabled`.
 - **Node.js 22+** on `PATH` for the Claude Code, Codex and Antigravity hooks (bundled; no `npm install`).
 - Linux for process-liveness checks (`/proc`); elsewhere liveness falls back to `kill -0`.
 
@@ -107,6 +107,8 @@ Or `agy plugin install /path/to/paseo-peers`.
 - Per-harness gaps are listed in `docs/topics/harness-*.md`.
 
 ## Development
+
+Requires **Node.js 22.18+** (runs the TypeScript build script directly).
 
 ```bash
 npm install

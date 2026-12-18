@@ -1,6 +1,7 @@
 // Bundle the harness integrations into the committed files each harness runs.
 // `--check` fails when a committed bundle differs from a fresh build.
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -33,6 +34,7 @@ for (const { entry, output } of hooks) {
   if (fresh === undefined) throw new Error(`esbuild produced no output for ${entry}`);
   const target = new URL(output, root);
   if (!process.argv.includes("--check")) {
+    await mkdir(path.dirname(fileURLToPath(target)), { recursive: true });
     await writeFile(target, fresh);
     continue;
   }
