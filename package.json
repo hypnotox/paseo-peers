@@ -1,6 +1,6 @@
 {
   "name": "paseo-peers",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Tells each Paseo agent which other Paseo agents are active in its git checkout, across Claude Code, Codex, omp, OpenCode, and Antigravity.",
   "license": "AGPL-3.0-only",
