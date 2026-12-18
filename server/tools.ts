@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import path from "node:path";
 import { defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { peerView } from "../shared/model.ts";
@@ -14,8 +15,8 @@ export const checkoutPeersTool = defineAgentTool({
   name: CHECKOUT_PEERS,
   title: "Checkout peers",
   description:
-    "Lists the other Paseo agents active in the git checkouts you work in (running, or active in the last 5 minutes), " +
-    "so you can coordinate before committing, merging, stashing, rebasing or switching branches.",
+    "Lists the other Paseo agents active in the git checkouts you work in (running, with running background work, or active in the last 5 minutes), " +
+    "so you avoid disturbing their work before committing, merging, stashing, rebasing, resetting or switching branches.",
   input: z.object({}),
   execute: (_input, { agent }) => {
     const now = Date.now();
@@ -36,9 +37,10 @@ export const setCheckoutTool = defineAgentTool({
   name: SET_CHECKOUT,
   title: "Set checkout",
   description:
-    "Declares the git checkout (for example a worktree) you now work in, when your tool calls do not show it, " +
-    "such as `cd ../wt && make` inside one shell command. Other agents then see you there instead of in the " +
-    "checkout you started in. Pass `clear: true` when you return. A declaration whose path is removed lapses.",
+    "Declares the git checkout (for example a worktree) you now work in when your tool calls do not show it, " +
+    'such as a script that changes directory internally or `cd "$WT"`. This shifts both where other agents see you ' +
+    "and which checkout your own peer notes and `checkout_peers` watch (edits elsewhere after declaring still count). " +
+    "Pass `clear: true` when you return. A declaration whose directory is removed lapses.",
   input: z.object({
     path: z
       .string()
@@ -49,6 +51,9 @@ export const setCheckoutTool = defineAgentTool({
     clear: z.boolean().optional().describe("Remove your declaration."),
   }),
   execute: (input, { agent }) => {
+    if (input.clear && input.path) {
+      return { text: "Pass either `path` or `clear: true`, not both.", isError: true };
+    }
     if (input.clear) {
       const previous = readOverride(agent.id);
       clearOverride(agent.id);
@@ -59,6 +64,12 @@ export const setCheckoutTool = defineAgentTool({
       };
     }
     if (!input.path) return { text: "Pass `path`, or `clear: true`.", isError: true };
+    if (!path.isAbsolute(input.path) && !agent.cwd) {
+      return {
+        text: "Relative `path` requires an agent working directory; pass an absolute path.",
+        isError: true,
+      };
+    }
     const target = resolveAgainst(agent.cwd, input.path);
     if (!existsSync(target)) return { text: `${target} does not exist.`, isError: true };
     const checkout = checkoutOf(target);

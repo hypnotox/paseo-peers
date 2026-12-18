@@ -48,14 +48,10 @@ function ompToolApproval(
 
 /**
  * Returns the approval response if a permission request is for one of this
- * plugin's own tools, or `undefined` otherwise. Since Paseo 0.20, requests for
- * MCP tools on Claude Code, Antigravity, and Codex carry `request.mcp`
- * (`{ server, tool }`), which decides when present; Antigravity's no longer
- * match the older shapes (`name: "paseo.<tool>"`). Without it (all requests
- * on Paseo 0.19), each harness asks in its own shape: Claude Code names
- * `mcp__paseo__<tool>`; Antigravity sends `call_mcp_tool` with
- * `ServerName: "paseo"`; Codex names the server in metadata and the tool in the
- * description. omp sends an `OMP select` question for the native host tool.
+ * plugin's own tools, or `undefined` otherwise. Paseo >= 0.21 populates
+ * `request.mcp` (`{ server, tool }`) for MCP tool calls across Claude Code,
+ * Antigravity, Codex, and OpenCode; omp sends an `OMP select` question for its
+ * native host tool.
  */
 export function ownToolApproval(
   request: AgentPermissionRequest,
@@ -65,23 +61,6 @@ export function ownToolApproval(
     return request.mcp.server === "paseo" && toolNames.includes(request.mcp.tool)
       ? { behavior: "allow" }
       : undefined;
-  }
-  if (toolNames.some((tool) => request.name === `mcp__paseo__${tool}`)) {
-    return { behavior: "allow" };
-  }
-  if (request.name === "call_mcp_tool") {
-    const { ServerName, ToolName } = request.input ?? {};
-    if (ServerName === "paseo" && typeof ToolName === "string" && toolNames.includes(ToolName)) {
-      return { behavior: "allow" };
-    }
-    return undefined;
-  }
-  if (request.metadata?.serverName === "paseo") {
-    const description = request.description ?? "";
-    if (toolNames.some((tool) => description.includes(`"${tool}"`))) {
-      return { behavior: "allow" };
-    }
-    return undefined;
   }
   return ompToolApproval(request, toolNames);
 }

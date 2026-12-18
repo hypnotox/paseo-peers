@@ -16,6 +16,9 @@ const PREDECESSOR_KEY = "paseo-continuity.predecessor";
 
 const WRITE_DELAY_MS = 100;
 const DAY_MS = 24 * 60 * 60_000;
+const PRUNE_INTERVAL_MS = 6 * 60 * 60_000;
+const PAGE_LIMIT = 200;
+const MAX_EXTRA_PAGES = 50;
 
 /** Where the snapshot goes; the registry in production, a recorder in tests. */
 export interface SnapshotSink {
@@ -32,25 +35,29 @@ export const registrySink: SnapshotSink = {
   prune: pruneSignals,
 };
 
+function nonEmpty(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
 function infoOf(agent: PaseoAgent): AgentInfo {
-  const predecessor = agent.metadata?.[PREDECESSOR_KEY];
   return {
     id: agent.id,
     title: agent.title,
     provider: agent.provider,
     status: agent.status as AgentStatus,
-    backgroundCount: agent.backgroundWork?.count ?? 0,
-    parentAgentId: agent.labels?.[PARENT_LABEL] ?? null,
+    backgroundCount: agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0,
+    parentAgentId: nonEmpty(agent.labels?.[PARENT_LABEL]),
     cwd: agent.cwd,
-    sessionId: agent.persistence?.sessionId ?? null,
-    predecessor: typeof predecessor === "string" ? predecessor : null,
+    sessionId: nonEmpty(agent.persistence?.sessionId),
+    predecessor: nonEmpty(agent.metadata?.[PREDECESSOR_KEY]),
   };
 }
 
 /**
- * Mirrors Paseo's open agents into `agents.json`, which every harness hook
- * reads. Closed agents stay listed as closed: Paseo closes idle runtimes, and
- * their declared checkouts must survive until they resume. Registry records
+ * Mirrors Paseo's non-archived agents into `agents.json`, which every harness
+ * hook reads. Closed agents stay listed as closed: Paseo closes idle runtimes,
+ * their declared checkouts must survive until they resume, and `shared/model.ts`
+ * needs closed parents for descendant exclusions and titles. Registry records
  * are forgotten through `forget` on archive (Paseo's `agent.archive.after`),
  * not on a `remove` update, which Paseo also sends for agents that merely
  * stopped matching the subscription.
@@ -61,9 +68,11 @@ export class Publisher {
   readonly #now: () => number;
   readonly #agents = new Map<string, AgentInfo>();
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #pruneTimer: ReturnType<typeof setInterval> | undefined;
   #release: (() => void) | undefined;
   #started = false;
   #stopped = false;
+  #bootstrapping = false;
 
   constructor(sink: SnapshotSink, report: (error: unknown) => void, now: () => number = Date.now) {
     this.#sink = sink;
@@ -75,27 +84,56 @@ export class Publisher {
   async start(paseo: PaseoApi): Promise<void> {
     if (this.#started || this.#stopped) return;
     this.#started = true;
-    let listed: Awaited<ReturnType<typeof paseo.agents.list>> & {
-      subscription: { release(): Promise<void> };
-    };
+    let listed: Awaited<ReturnType<typeof paseo.agents.list>>;
     try {
-      listed = await paseo.agents.list({ subscribe: {}, includeBackground: true });
+      listed = await paseo.agents.list({
+        subscribe: {},
+        includeBackground: true,
+        page: { limit: PAGE_LIMIT },
+      });
     } catch (error) {
       // The next hook call tries again.
       this.#started = false;
       throw error;
     }
-    const unsubscribe = paseo.agents.subscribe((update) => this.apply(update));
-    this.#release = () => {
-      unsubscribe();
-      void listed.subscription.release();
-    };
+    const subscription = listed.subscription;
     if (this.#stopped) {
-      this.#release();
+      if (subscription) void subscription.release().catch(this.#report);
       return;
     }
-    for (const { agent } of listed.entries) this.apply({ kind: "upsert", agent });
+
+    this.#bootstrapping = true;
+    const unsubscribe = subscription?.subscribe({
+      snapshot: (snap) => {
+        if (this.#stopped) return;
+        this.#seed(snap.entries, true);
+        if (this.#bootstrapping) return;
+        const cursor = snap.pageInfo?.hasMore ? snap.pageInfo.nextCursor : null;
+        if (cursor) {
+          void this.#loadRemainingPages(paseo, cursor).finally(() => this.#flush());
+        } else {
+          this.#flush();
+        }
+      },
+      update: (message) => {
+        if (message.type === "agent_update") this.apply(message.payload);
+      },
+      error: (error) => this.#report(error),
+    });
+    this.#release = () => {
+      unsubscribe?.();
+      if (subscription) void subscription.release().catch(this.#report);
+    };
+    if (!subscription) this.#seed(listed.entries, true);
+    if (listed.pageInfo?.hasMore && listed.pageInfo.nextCursor) {
+      await this.#loadRemainingPages(paseo, listed.pageInfo.nextCursor);
+    }
+    this.#bootstrapping = false;
+    if (this.#stopped) return;
+
     this.#prune();
+    this.#pruneTimer = setInterval(() => this.#prune(), PRUNE_INTERVAL_MS);
+    this.#pruneTimer.unref?.();
     this.#flush();
   }
 
@@ -103,6 +141,9 @@ export class Publisher {
     this.#stopped = true;
     this.#release?.();
     if (this.#timer) clearTimeout(this.#timer);
+    if (this.#pruneTimer) clearInterval(this.#pruneTimer);
+    this.#timer = undefined;
+    this.#pruneTimer = undefined;
     try {
       this.#sink.remove();
     } catch (error) {
@@ -118,7 +159,6 @@ export class Publisher {
     }
     const agent = update.agent;
     if (agent.archivedAt) {
-      this.#drop(agent.id);
       this.forget(agent.id);
       return;
     }
@@ -126,13 +166,15 @@ export class Publisher {
     const previous = this.#agents.get(agent.id);
     this.#agents.set(agent.id, info);
     if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(info)) return;
-    // A new session id is written at once: an OpenCode agent's first prompt needs it.
-    if (previous?.sessionId !== info.sessionId) this.#flush();
+    if (this.#bootstrapping) return;
+    // A new or changed session id is written at once: an OpenCode agent's first prompt needs it.
+    if ((previous?.sessionId ?? null) !== info.sessionId) this.#flush();
     else this.#schedule();
   }
 
-  /** Forgets an archived agent's signals, declaration and announcements. */
+  /** Forgets an archived agent from memory and deletes its signals, declaration and announcements. */
   forget(agentId: string): void {
+    this.#drop(agentId);
     try {
       this.#sink.forget(agentId);
     } catch (error) {
@@ -140,8 +182,38 @@ export class Publisher {
     }
   }
 
+  #seed(entries: readonly { readonly agent: PaseoAgent }[], replace: boolean): void {
+    if (replace) this.#agents.clear();
+    for (const { agent } of entries) {
+      if (agent.archivedAt) {
+        this.forget(agent.id);
+        continue;
+      }
+      if (!replace && this.#agents.has(agent.id)) continue;
+      this.#agents.set(agent.id, infoOf(agent));
+    }
+  }
+
+  async #loadRemainingPages(paseo: PaseoApi, initialCursor: string): Promise<void> {
+    let cursor: string | null | undefined = initialCursor;
+    for (let page = 0; page < MAX_EXTRA_PAGES && cursor && !this.#stopped; page++) {
+      try {
+        const next: Awaited<ReturnType<PaseoApi["agents"]["list"]>> = await paseo.agents.list({
+          includeBackground: true,
+          page: { limit: PAGE_LIMIT, cursor },
+        });
+        if (this.#stopped) return;
+        this.#seed(next.entries, false);
+        cursor = next.pageInfo?.hasMore ? next.pageInfo.nextCursor : null;
+      } catch (error) {
+        this.#report(error);
+        return;
+      }
+    }
+  }
+
   #drop(agentId: string): void {
-    if (this.#agents.delete(agentId)) this.#schedule();
+    if (this.#agents.delete(agentId) && !this.#bootstrapping) this.#schedule();
   }
 
   /** Removes signals older than a day; they can no longer make anyone active. */
@@ -154,7 +226,7 @@ export class Publisher {
   }
 
   #schedule(): void {
-    if (this.#timer || !this.#started) return;
+    if (this.#timer || !this.#started || this.#stopped) return;
     this.#timer = setTimeout(() => this.#flush(), WRITE_DELAY_MS);
   }
 
