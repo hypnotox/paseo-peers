@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "paseo-peers",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "description": "Tells each Paseo agent which other Paseo agents are active in its git checkout, so it avoids conflicting commits, merges, stashes or branch switches.",
       "source": "./",
       "category": "development"
