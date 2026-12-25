@@ -652,19 +652,36 @@ import { existsSync as existsSync3 } from "node:fs";
 import path4 from "node:path";
 
 // server/registry.ts
-import { createHash, randomUUID } from "node:crypto";
-import {
-  mkdirSync,
-  readdirSync,
-  readFileSync as readFileSync2,
-  renameSync,
-  rmdirSync,
-  rmSync,
-  statSync as statSync2,
-  writeFileSync
-} from "node:fs";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync as readFileSync2, rmdirSync, rmSync as rmSync2, statSync as statSync2 } from "node:fs";
 import { homedir } from "node:os";
 import path3 from "node:path";
+
+// node_modules/paseo-plugin-core/dist/index.js
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// node_modules/paseo-plugin-core/dist/harness.js
+import { randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+function writeJsonSync(file, value) {
+  mkdirSync(dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(value));
+    renameSync(temporary, file);
+  } catch (error) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+    }
+    throw error;
+  }
+}
+
+// server/registry.ts
 function stateDir() {
   return process.env.PASEO_PEERS_STATE_DIR || path3.join(homedir(), ".local", "state", "paseo-peers");
 }
@@ -678,15 +695,6 @@ function readJson(file) {
   } catch {
     return void 0;
   }
-}
-function writeJson(file, value) {
-  mkdirSync(path3.dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, JSON.stringify(value));
-  renameSync(temporary, file);
-}
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function str(value) {
   return typeof value === "string" ? value : void 0;
@@ -730,7 +738,7 @@ function shouldSkipRewrite(file, record) {
 function writeSignal(record) {
   const file = signalFile(record.agentId, record.instance, record.kind, record.checkout);
   if (shouldSkipRewrite(file, record)) return;
-  writeJson(file, record);
+  writeJsonSync(file, record);
 }
 function parseSignal(value) {
   if (!isRecord(value)) return void 0;
@@ -830,7 +838,7 @@ function readOverrides() {
   return overrides;
 }
 function clearOverride(agentId) {
-  rmSync(overrideFile(agentId), { force: true });
+  rmSync2(overrideFile(agentId), { force: true });
 }
 function announcedFile(agentId, session) {
   const digest = createHash("sha256").update(session).digest("hex").slice(0, 24);
@@ -844,7 +852,7 @@ function readAnnounced(agentId, session) {
   return value.session === session && epoch !== void 0 && key !== void 0 ? { session, epoch, key } : void 0;
 }
 function writeAnnounced(agentId, announced) {
-  writeJson(announcedFile(agentId, announced.session), announced);
+  writeJsonSync(announcedFile(agentId, announced.session), announced);
 }
 
 // server/world.ts
@@ -871,12 +879,14 @@ function loadWorld(now) {
   return { now, agents, signals, overrides, homes };
 }
 
-// shared/note.ts
-function insertedContext(body) {
-  return `<inserted-context source="paseo-peers">
+// node_modules/paseo-plugin-core/dist/context.js
+function insertedContext(source, body) {
+  return `<inserted-context source="${source}">
 ${body}
 </inserted-context>`;
 }
+
+// shared/note.ts
 var PEER_ADVICE = "Commits need no coordination when they include only your changes and leave others' staging intact.\nCoordinate only if you could disrupt others' work, for example by editing the same lines, merging, stashing, rebasing, resetting or switching branches.";
 var PEER_LOOKUP = "Use `checkout_peers` if unsure who's active.";
 var SET_CHECKOUT_ONLY = "`set_checkout` declares a checkout your tool calls do not show.";
@@ -938,10 +948,13 @@ function announce(view, previous, session, epoch, now, advice = "full") {
   const next = { session, epoch, key };
   const fresh = previous === void 0 || previous.session !== session || previous.epoch !== epoch;
   if (fresh) {
-    return { note: key ? insertedContext(noteBody(view, now, { advice })) : void 0, next };
+    return {
+      note: key ? insertedContext("paseo-peers", noteBody(view, now, { advice })) : void 0,
+      next
+    };
   }
   if (key === previous.key) return { note: void 0, next };
-  return { note: insertedContext(noteBody(view, now, { advice })), next };
+  return { note: insertedContext("paseo-peers", noteBody(view, now, { advice })), next };
 }
 
 // harness/core.ts
@@ -1061,9 +1074,6 @@ function pathArgs(input, excludeKeys) {
 }
 
 // harness/stdin.ts
-function isRecord2(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 function str2(value) {
   return typeof value === "string" && value !== "" ? value : void 0;
 }
@@ -1076,7 +1086,7 @@ function pathsOf(value) {
   return values.map(str2).filter((path5) => path5 !== void 0 && !URL_LIKE.test(path5));
 }
 function targetsOf(event) {
-  if (!isRecord2(event) || !isRecord2(event.input)) {
+  if (!isRecord(event) || !isRecord(event.input)) {
     return { targets: [], shellTargets: [], toolCwd: void 0 };
   }
   const { toolName, input } = event;
@@ -1088,7 +1098,7 @@ function targetsOf(event) {
     };
   }
   if (toolName !== "bash") return { targets: [], shellTargets: [], toolCwd: void 0 };
-  const ranIn = isRecord2(event.details) ? pathsOf(event.details.cwd)[0] : void 0;
+  const ranIn = isRecord(event.details) ? pathsOf(event.details.cwd)[0] : void 0;
   const command = str2(input.command);
   return {
     targets: [],
@@ -1104,7 +1114,7 @@ function register(pi, agentId, now) {
   const ompProcess = refOf(process.pid) ?? null;
   pi.on("tool_result", (event, ctx) => {
     try {
-      if (!isRecord2(ctx) || !isRecord2(ctx.agent)) return void 0;
+      if (!isRecord(ctx) || !isRecord(ctx.agent)) return void 0;
       const cwd = str2(ctx.cwd);
       const paths = targetsOf(event);
       const resolvedShell = cwd ? paths.shellTargets.map((target) => resolveAgainst(cwd, target)) : paths.shellTargets;
@@ -1116,7 +1126,7 @@ function register(pi, agentId, now) {
         toolCwd: paths.toolCwd,
         targets: paths.targets,
         shellTargets: resolvedShell,
-        reads: isRecord2(event) ? pathArgs(event.input) : [],
+        reads: isRecord(event) ? pathArgs(event.input) : [],
         sessionId: sessionIdOf(ctx),
         process: ompProcess,
         now: now(),
@@ -1129,7 +1139,7 @@ function register(pi, agentId, now) {
   });
   pi.on("before_agent_start", (event, ctx) => {
     try {
-      if (!isRecord2(event) || !isRecord2(ctx) || !isRecord2(ctx.agent)) return void 0;
+      if (!isRecord(event) || !isRecord(ctx) || !isRecord(ctx.agent)) return void 0;
       if (event.reason !== "prompt" || ctx.agent.kind !== "main") return void 0;
       if (!isUserText(str2(event.prompt) ?? "")) return void 0;
       const session = sessionIdOf(ctx);

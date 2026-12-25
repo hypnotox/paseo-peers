@@ -18,12 +18,14 @@ A user-level hook rather than a plugin hook, because Codex ties a plugin hook's 
 
 ## Installer
 
-`node dist/codex-install.mjs [--yes] [--remove]` (`harness/codex/install.ts`, adapted from paseo-continuity's Codex installer) works on `$CODEX_HOME` (default `~/.codex`). It previews its changes and asks; `--yes` skips the question, and without a terminal it refuses rather than assume.
+`node dist/codex-install.mjs [--yes] [--remove]` works on `$CODEX_HOME` (default `~/.codex`). The bundle embeds the installer from `paseo-plugin-core/codex`. Peers supplies its events and recognizes its own commands in `harness/codex/hooks-file.ts`. The installer previews changes and asks for confirmation. Without a terminal, pass `--yes` to approve them.
 
 - **Install / update:** copies the bundled hook to `hooks/paseo-peers.mjs` and adds one matcher-less group per event (`node '<path>'`, 10 s timeout) after the existing groups of `PostToolUse` and `UserPromptSubmit` in `hooks.json`. Codex keys trust as `<hooks.json path>:<snake_case event>:<group>:<handler>`, so appending keeps other tools' hooks (paseo-continuity's `PostToolUse` group, for one) and their trust in place. A rerun finds the handlers by script path, keeps their positions, updates any outdated definition in place (leaving `hooks.json` untouched when unchanged), and replaces the script, so unchanged definitions keep their trust. It then starts `codex app-server`, verifies both events appear in `hooks/list` by exact command, and records any untrusted hashes through `config/batchWrite`.
-- **Remove:** deletes the trust entries first through `config/value/write` (keys name positions, which the rewrite changes), then the handlers (dropping groups and events left empty) and the script. Hooks in groups after a removed one move up and need review again.
+- **Remove** deletes this hook’s trust entries through `config/value/write` before removing the handlers and script. It leaves a group empty when deleting it would shift a later group’s trust key. If you manually combine handlers into one group, removing a handler still shifts later handlers within that group, which need review again.
 
-`harness/codex/hooks-file.ts` holds the `hooks.json` edits; `tests/codex-hooks-file.test.ts` checks that installing next to existing groups appends, a rerun changes nothing, and removal restores the original document.
+Empty groups carry no ownership marker, so the installer leaves existing ones untouched. Removing and reinstalling both plugins repeatedly can leave unused groups in `hooks.json`. You can delete trailing empty groups without changing any active trust key.
+
+With Codex 0.180.0 and disposable homes, installing Peers and Continuity in either order, reinstalling the first and then removing it kept the other hook’s two events trusted in `hooks/list`. The installers preserved a symlink to an initially missing `hooks.json` target.
 
 ## Payload facts (Codex 0.175.0, 2026-12-09)
 

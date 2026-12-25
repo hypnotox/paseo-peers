@@ -1,9 +1,5 @@
+import { insertedContext } from "paseo-plugin-core/context";
 import type { Peer, PeerView } from "./model.ts";
-
-/** Wraps text paseo-peers inserts into an agent's context, so the agent can tell it from user text. */
-function insertedContext(body: string): string {
-  return `<inserted-context source="paseo-peers">\n${body}\n</inserted-context>`;
-}
 
 export const PEER_ADVICE =
   "Commits need no coordination when they include only your changes and leave others' staging intact.\n" +
@@ -112,8 +108,11 @@ export function announce(
   const next = { session, epoch, key };
   const fresh = previous === undefined || previous.session !== session || previous.epoch !== epoch;
   if (fresh) {
-    return { note: key ? insertedContext(noteBody(view, now, { advice })) : undefined, next };
+    return {
+      note: key ? insertedContext("paseo-peers", noteBody(view, now, { advice })) : undefined,
+      next,
+    };
   }
   if (key === previous.key) return { note: undefined, next };
-  return { note: insertedContext(noteBody(view, now, { advice })), next };
+  return { note: insertedContext("paseo-peers", noteBody(view, now, { advice })), next };
 }

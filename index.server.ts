@@ -1,4 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { appendSessionTools } from "paseo-plugin-core/sdk";
 import { ownToolApproval } from "./server/permissions.ts";
 import { Publisher, registrySink } from "./server/publisher.ts";
 import { checkoutPeersTool, setCheckoutTool } from "./server/tools.ts";
@@ -16,11 +17,7 @@ export default function contribute(server: PluginServerContext) {
     publisher.start(paseo).catch(report);
     if (request.purpose !== "interactive") return;
     // No env keys here: any key outside PASEO_* gives each OpenCode agent its own server.
-    return {
-      ...request,
-      tools: [...request.tools, ...tools],
-      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), SYSTEM_GUIDANCE],
-    };
+    return appendSessionTools(request, tools, [SYSTEM_GUIDANCE]);
   });
 
   server.addHook("agent.turn.before", async (_payload, { paseo }) => {

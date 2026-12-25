@@ -27,6 +27,7 @@ The Paseo plugin publishes agent state to `~/.local/state/paseo-peers/`; the har
 
 ## Requirements
 
+- Paseo Git installation and updates need **npm** on the daemon host and access to GitHub. Paseo installs the pinned [paseo-plugin-core](https://github.com/hypnotox/paseo-plugin-core) library automatically. For a local path install, run `npm ci` in the checkout first.
 - **Paseo 0.21+** with `pluginsEnabled` and `daemon.tools.enabled`.
 - **Node.js 22+** on `PATH` for the Claude Code, Codex and Antigravity hooks (bundled; no `npm install`).
 - Linux for process-liveness checks (`/proc`); elsewhere liveness falls back to `kill -0`.
@@ -68,6 +69,8 @@ node /path/to/paseo-peers/dist/codex-install.mjs
 ```
 
 The installer previews its changes and asks first (`--yes` skips the question). It copies the hook to `$CODEX_HOME/hooks/paseo-peers.mjs`, adds `PostToolUse` and `UserPromptSubmit` entries to `hooks.json` after existing ones, and records their trust through `codex app-server`. Update with `git pull` and a re-run; remove with `--remove`.
+
+Removal may leave an empty group in `hooks.json` to preserve trust for later groups. If you manually combined handlers in the same group, review those following the removed handler.
 
 </details>
 
@@ -113,7 +116,7 @@ Or `agy plugin install /path/to/paseo-peers`.
 Requires **Node.js 22.18+** (runs the TypeScript build script directly).
 
 ```bash
-npm install
+npm ci
 npm run bundle    # rebuild the committed bundles in dist/
 npm run check     # format, lint, types, dead code, bundle freshness, tests, plugin validators
 ./awf check       # docs and workflow files

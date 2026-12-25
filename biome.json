@@ -22,33 +22,7 @@
       "!!**/.awf"
     ]
   },
-  "formatter": {
-    "enabled": true,
-    "indentStyle": "space",
-    "indentWidth": 2,
-    "lineWidth": 100
-  },
-  "linter": {
-    "enabled": true,
-    "rules": {
-      "preset": "recommended",
-      "nursery": {
-        "noFloatingPromises": "error"
-      },
-      "suspicious": {
-        "noDuplicateTestHooks": "off",
-        "noExplicitAny": "error",
-        "noImportCycles": "error"
-      }
-    }
-  },
-  "assist": {
-    "actions": {
-      "source": {
-        "organizeImports": "on"
-      }
-    }
-  },
+  "extends": ["paseo-plugin-core/config/biome-base.json"],
   "overrides": [
     {
       "includes": ["index.server.ts", "server/**", "shared/**"],
@@ -66,7 +40,7 @@
                       "@getpaseo/protocol",
                       "@getpaseo/protocol/*"
                     ],
-                    "message": "Paseo's plugin bundler resolves only @getpaseo/plugin/* and zod from a Git install; derive types in server/paseo-types.ts."
+                    "message": "Use the plugin SDK for this entry point. The paseo-plugin-core/sdk module is server-only."
                   }
                 ]
               }
@@ -95,7 +69,7 @@
                       "@getpaseo/protocol",
                       "@getpaseo/protocol/*"
                     ],
-                    "message": "Paseo's plugin bundler resolves only @getpaseo/plugin/* and zod from a Git install; derive types in server/paseo-types.ts."
+                    "message": "Use the plugin SDK for this entry point. The paseo-plugin-core/sdk module is server-only."
                   }
                 ]
               }

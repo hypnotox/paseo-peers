@@ -1,5 +1,5 @@
+import type { AgentPermissionRequest } from "paseo-plugin-core/sdk";
 import { describe, expect, it } from "vitest";
-import type { AgentPermissionRequest } from "../server/paseo-types.ts";
 import { ownToolApproval } from "../server/permissions.ts";
 
 const OWN_TOOLS = ["checkout_peers", "set_checkout"] as const;

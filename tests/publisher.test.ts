@@ -1,5 +1,5 @@
+import type { PaseoAgent, PaseoApi } from "paseo-plugin-core/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PaseoAgent, PaseoApi } from "../server/paseo-types.ts";
 import { Publisher, type SnapshotSink } from "../server/publisher.ts";
 import type { Snapshot } from "../server/registry.ts";
 

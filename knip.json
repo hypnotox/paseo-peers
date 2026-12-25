@@ -8,5 +8,5 @@
     "harness/omp/extension.ts"
   ],
   "ignore": ["dist/**"],
-  "ignoreBinaries": ["agy", "codex"]
+  "ignoreBinaries": ["agy"]
 }

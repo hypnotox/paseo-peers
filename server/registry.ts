@@ -1,16 +1,9 @@
-import { createHash, randomUUID } from "node:crypto";
-import {
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { isRecord } from "paseo-plugin-core";
+import { writeJsonSync } from "paseo-plugin-core/harness";
 import type { AgentInfo, AgentStatus, Override, Signal, SignalKind } from "../shared/model.ts";
 import type { Announced } from "../shared/note.ts";
 import type { ProcessRef } from "./proc.ts";
@@ -38,18 +31,6 @@ function readJson(file: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-/** Writes through a temporary file and a rename, so no reader sees a half-written file. */
-function writeJson(file: string, value: unknown): void {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, JSON.stringify(value));
-  renameSync(temporary, file);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function str(value: unknown): string | undefined {
@@ -121,7 +102,7 @@ function shouldSkipRewrite(file: string, record: SignalRecord): boolean {
 export function writeSignal(record: SignalRecord): void {
   const file = signalFile(record.agentId, record.instance, record.kind, record.checkout);
   if (shouldSkipRewrite(file, record)) return;
-  writeJson(file, record);
+  writeJsonSync(file, record);
 }
 
 function parseSignal(value: unknown): SignalRecord | undefined {
@@ -241,7 +222,7 @@ export function readSnapshot(): Snapshot | undefined {
 }
 
 export function writeSnapshot(snapshot: Snapshot): void {
-  writeJson(agentsFile(), snapshot);
+  writeJsonSync(agentsFile(), snapshot);
 }
 
 export function removeSnapshot(): void {
@@ -281,7 +262,7 @@ export function readOverrides(): Map<string, Override> {
 }
 
 export function writeOverride(agentId: string, override: Override): void {
-  writeJson(overrideFile(agentId), { agentId, ...override });
+  writeJsonSync(overrideFile(agentId), { agentId, ...override });
 }
 
 export function clearOverride(agentId: string): void {
@@ -310,7 +291,7 @@ export function readAnnounced(agentId: string, session: string): Announced | und
 }
 
 export function writeAnnounced(agentId: string, announced: Announced): void {
-  writeJson(announcedFile(agentId, announced.session), announced);
+  writeJsonSync(announcedFile(agentId, announced.session), announced);
 }
 
 /** Makes the session's next user prompt count as its first, as after compaction. */

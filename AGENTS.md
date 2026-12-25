@@ -18,7 +18,7 @@ Edit `AGENTS.md` and `CLAUDE.md` directly; they are author-owned (`./awf docs ag
 
 ## Commands and gates
 
-- `npm install`: development dependencies only; there is no lockfile. Development needs Node 22.18 or newer, which runs the TypeScript build script directly.
+- Run `npm ci` with Node 22.18 or newer. Keep the [core library](https://github.com/hypnotox/paseo-plugin-core) and reusable CI workflow pinned to the same commit. Commit the lockfile with dependency changes.
 - `npm run check`: formatting, lint, types, dead code, bundle freshness, tests, and the Claude Code and Antigravity plugin validators (needs the `claude` and `agy` CLIs); `npm run check:ci` is the same without the validators. `npm run bundle` rebuilds the committed bundles in `dist/`. `npm run format` applies formatting and import order.
 - `./awf check`: validate the `docs/` knowledge bundle and generated AWF outputs.
 

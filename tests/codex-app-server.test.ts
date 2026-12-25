@@ -1,8 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { CodexAppServer } from "paseo-plugin-core/codex";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CodexAppServer } from "../harness/codex/app-server.ts";
 
 let dir: string;
 
