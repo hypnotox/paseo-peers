@@ -1,3 +1,4 @@
+import { PREDECESSOR_KEY } from "paseo-plugin-core/contracts/continuity";
 import type { PaseoAgent, PaseoApi } from "paseo-plugin-core/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Publisher, type SnapshotSink } from "../server/publisher.ts";
@@ -133,7 +134,7 @@ describe("Publisher", () => {
           }),
           agent("b", {
             labels: { "paseo.parent-agent-id": "a" },
-            metadata: { "paseo-continuity.predecessor": "old" },
+            metadata: { [PREDECESSOR_KEY]: "old" },
             backgroundWork: { count: 2, runningCount: 1 },
           }),
         ],

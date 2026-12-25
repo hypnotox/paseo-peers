@@ -1,5 +1,5 @@
-import { predecessorOf } from "paseo-plugin-core";
 import { AgentFeed, parentOf } from "paseo-plugin-core/agents";
+import { predecessorOf } from "paseo-plugin-core/contracts/continuity";
 import type { PaseoAgent, PaseoAgentUpdate, PaseoApi } from "paseo-plugin-core/sdk";
 import type { AgentInfo, AgentStatus } from "../shared/model.ts";
 import { refOf } from "./proc.ts";
