@@ -15,6 +15,8 @@ Use `checkout_peers` if unsure who's active. `set_checkout` declares a checkout 
 
 Supports **Claude Code**, **Codex**, **omp**, **OpenCode**, and **Antigravity** (`agy`). Only agents started by Paseo take part; other sessions are left alone.
 
+Part of [paseo-plugins](https://github.com/hypnotox/paseo-plugins), a catalog of published Paseo plugins.
+
 ## How it works
 
 - **When the note comes:** only with a user prompt. The first prompt gets a note if peers are active. Later prompts get one when the set of peers changes, including when everyone leaves. After compaction or `/clear`, the next user prompt counts as the first again. Slash commands, agent messages and automatic notifications leave the note pending. A batch that also contains a person's prompt still counts.
