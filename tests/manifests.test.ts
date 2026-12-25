@@ -10,6 +10,14 @@ function readJson(relativePath: string): Record<string, unknown> {
 }
 
 describe("packaging manifests", () => {
+  it("pin core to a commit tarball so OpenCode skips Git dependency preparation", () => {
+    expect(readJson("package.json").dependencies).toMatchObject({
+      "paseo-plugin-core": expect.stringMatching(
+        /^https:\/\/codeload\.github\.com\/hypnotox\/paseo-plugin-core\/tar\.gz\/[0-9a-f]{40}$/,
+      ),
+    });
+  });
+
   it("keep versions synchronized across all release manifests", () => {
     const pkg = readJson("package.json");
     const agy = readJson("plugin.json");
