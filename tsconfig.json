@@ -5,6 +5,7 @@
     "index.server.ts",
     "shared/**/*.ts",
     "server/**/*.ts",
+    "server/core.mjs",
     "harness/**/*.ts",
     "scripts/**/*.ts",
     "tests/**/*.ts",

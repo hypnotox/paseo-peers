@@ -27,6 +27,8 @@ Part of [paseo-plugins](https://github.com/hypnotox/paseo-plugins), a catalog of
 
 The Paseo plugin publishes agent state to `~/.local/state/paseo-peers/`; the harness integrations record where each agent works there and add the note. Without the Paseo plugin, the integrations (all except OpenCode) still work from what they record, without titles, run state or parent links.
 
+When an agent opens, Peers can host other plugins’ modules in the [shared runtime](https://github.com/hypnotox/paseo-plugin-core/blob/v0.3.0/runtime.md). The tools and harness integrations still compute peer lists locally using the same rules. Peers keeps agent snapshots and checkout paths out of shared hooks and runtime checkpoints.
+
 ## Requirements
 
 - Paseo Git installation and updates need **npm** on the daemon host and access to GitHub. Paseo installs the pinned [paseo-plugin-core](https://github.com/hypnotox/paseo-plugin-core) library automatically. For a local path install, run `npm ci` in the checkout first.

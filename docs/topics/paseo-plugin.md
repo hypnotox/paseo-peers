@@ -4,6 +4,7 @@ title: Paseo plugin
 description: How the Paseo plugin publishes agents.json, cleans the registry, and gives agents checkout_peers and set_checkout; read before changing index.server.ts, paseo-plugin.json, shared/guidance.ts, or server/ plugin code.
 paths:
   - "index.server.ts"
+  - "server/core.mjs"
   - "paseo-plugin.json"
   - "shared/guidance.ts"
   - "server/publisher.ts"
@@ -14,6 +15,8 @@ paths:
 # Paseo plugin
 
 The repository root is a Paseo plugin (`paseo-plugin.json`, `index.server.ts`), compiled by Paseo itself. The architecture is in [the plugin/hooks decision](../decisions/plugin-snapshot-harness-hooks.md).
+
+Core registers a separate `agent.open.before` handler to join the shared runtime. Peers can host other plugins with an empty `server/core.mjs`. Keep peer lookup, checkout declarations and snapshots local so the tools and the five harnesses use the same model even when the runtime is unavailable.
 
 ## Bundler constraints
 
