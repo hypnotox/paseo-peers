@@ -26,7 +26,11 @@ Before committing, review the full diff, stage the complete change, then run `np
 
 ## Releases
 
-Every install tracks `main`, and Claude Code updates an installed plugin only when its version changes. So a release needs its own `chore(release)` commit that bumps the version, following semantic versioning, to the same value in `package.json`, `plugin.json`, `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`.
+Claude Code uses the plugin version to detect updates. When publishing changes to the harness integrations, including rebuilt hooks from a core update, include a separate release commit.
+
+Set the same version in `package.json`, `plugin.json`, `.claude-plugin/plugin.json`, and the plugin entry in `.claude-plugin/marketplace.json`. Update both the top-level `version` and `packages[""].version` in `package-lock.json` in that commit.
+
+Installs track `main`. Follow semantic versioning and commit the bump alone as `chore(release): X.Y.Z`.
 
 ## References
 
