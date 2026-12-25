@@ -44,6 +44,8 @@ paseo daemon config set daemon.tools.enabled true
 paseo plugin install git:hypnotox/paseo-peers
 ```
 
+Run `paseo plugin ls` to confirm `hypnotox-peers` is `running`.
+
 ### Harnesses
 
 <details>

@@ -34,7 +34,7 @@ describe("packaging manifests", () => {
     }
 
     const paseo = readJson("paseo-plugin.json");
-    expect(paseo.id).toBe("paseo-peers");
+    expect(paseo.id).toBe("hypnotox-peers");
     expect(existsSync(path.join(ROOT, "index.server.ts"))).toBe(true);
 
     const agyHooks = readJson("hooks.json");
